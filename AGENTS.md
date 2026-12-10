@@ -10,6 +10,7 @@
 8. Report documentation changes in the final task summary.
 9. Keep AGENTS.md short and notify the human of every change to it.
 10. Communicate with the user in English or Russian, following the language of their messages unless they explicitly choose otherwise.
+11. Don't invent facts, APIs, or behavior you can't verify. When a requirement is ambiguous or a detail is uncertain, ask the human a focused question (with concrete options) instead of guessing.
 
 ## Ponytail
 
@@ -49,4 +50,6 @@ Never cut: validation at trust boundaries, error handling that prevents data los
 - Keep the active task's temporary plan in TODO.md at the repository root; remove it when done. Do not keep progress logs.
 - Completed task files go to tasks/done/.
 - ML experiment runs belong in the experiment tracker.
+- Keep every document short and concise: delete stale content instead of appending, and link to detail rather than restating it.
+- Don't split documents on your own. If content outgrows a document (a new question), raise it to the human instead of creating a new file.
 - Write documentation in Russian. Write AGENTS.md, TODO.md, task files and commit messages in English.

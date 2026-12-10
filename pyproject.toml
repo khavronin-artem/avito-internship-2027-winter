@@ -7,7 +7,12 @@ authors = [
     { name = "Khavronin Artem", email = "99955499+khavronin-artem@users.noreply.github.com" },
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = ["polars>=2.2.0"]
+
+
+[dependency-groups]
+notebooks = ["ipykernel>=7.4.0"]
+
 
 [project.scripts]
 i2i-rec = "i2i_rec:main"

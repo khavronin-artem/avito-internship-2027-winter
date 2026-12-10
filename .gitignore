@@ -9,3 +9,15 @@ venv/
 
 # Environment
 .env
+
+# Data
+data/**
+!data/**/
+!data/**/.gitkeep
+
+# Notebooks
+notebooks/*
+
+# Todos
+/example.TODO.md
+/TODO.md
