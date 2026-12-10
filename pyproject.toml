@@ -1,0 +1,99 @@
+[project]
+name = "i2i-rec"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Khavronin Artem", email = "99955499+khavronin-artem@users.noreply.github.com" },
+]
+requires-python = ">=3.13"
+dependencies = []
+
+[project.scripts]
+i2i-rec = "i2i_rec:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+# target-version = "py314"
+line-length = 88
+
+[tool.ruff.lint]
+preview = true
+select = [
+    "D",
+    "DOC",
+    "N",
+    "E",
+    "W",
+    "F",
+    "I",
+    "ANN",
+    "UP",
+    "B",
+    "S",
+    "SIM",
+    "C90",
+    "PT",
+    "RUF",
+    "A",
+    "RET",
+    "ARG",
+]
+extend-select = [
+    "C4",
+    "DTZ",
+    "PGH",
+    "T10",
+    "T20",
+    "LOG",
+    "G",
+    "PL",
+    "TRY",
+    "PERF",
+]
+ignore = [
+    "ambiguous-unicode-character-string",    # Похожие Unicode-символы в строках.
+    "ambiguous-unicode-character-docstring", # Похожие Unicode-символы в docstrings.
+    "ambiguous-unicode-character-comment",   # Похожие Unicode-символы в комментариях.
+]
+
+# Позволяет игнорировать некоторые правила
+# [tool.ruff.lint.per-file-ignores]
+# "leetcode/**/*.py" = ["D", "DOC"]
+# "tests/**/*.py" = ["S101"]  # assert допустим в тестах
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+# Дефолт — 10.
+
+[tool.ruff.format]
+docstring-code-format = true
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"
+
+[tool.pyrefly]
+required-version = "==1.4.1"
+preset = "all"
+python-platform = "linux"
+check-unannotated-defs = true
+infer-return-types = "checked"
+ignore-missing-imports = []
+replace-untyped-imports-with-any = []
+
+# ML: экспериментальная проверка форм тензоров через stubs нужных библиотек:
+# PyTorch — pyrefly-torch-stubs; NumPy — pyrefly-numpy-stubs;
+# JAX — jax-pyrefly-stubs; einops с PyTorch — pyrefly-einops-stubs.
+# Shape-пакеты обновлять вместе с Pyrefly; покрытие операций частичное.
+# Pydantic v2 / pydantic-settings поддерживаются без плагина.
+# Polars: отслеживание схем и проверка имён колонок для части операций.
+# preset = "all" также включает диагностики PyTorch efficiency lints.
+
+# Проверки: pyrefly check
+# Покрытие без Any: pyrefly coverage check --strict --fail-under 100

@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Ruff
+.ruff_cache/
+
+# Environment
+.env
