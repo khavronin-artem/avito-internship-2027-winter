@@ -21,3 +21,6 @@ notebooks/*
 # Todos
 /example.TODO.md
 /TODO.md
+
+# Example task
+tasks/example.T-000.md

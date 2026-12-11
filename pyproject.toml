@@ -7,10 +7,19 @@ authors = [
     { name = "Khavronin Artem", email = "99955499+khavronin-artem@users.noreply.github.com" },
 ]
 requires-python = ">=3.13"
-dependencies = ["polars>=2.2.0"]
+dependencies = [
+    "hydra-core>=1.3.8",
+    "omegaconf>=2.3.1",
+    "polars>=2.2.0",
+]
 
 
 [dependency-groups]
+dev = [
+    "pyrefly>=1.5.3",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
 notebooks = ["ipykernel>=7.4.0"]
 
 
