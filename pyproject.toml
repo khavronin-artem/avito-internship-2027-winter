@@ -75,9 +75,8 @@ ignore = [
 ]
 
 # Позволяет игнорировать некоторые правила
-# [tool.ruff.lint.per-file-ignores]
-# "leetcode/**/*.py" = ["D", "DOC"]
-# "tests/**/*.py" = ["S101"]  # assert допустим в тестах
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["assert", "magic-value-comparison"]  # assert и магические числа допустимы в тестах
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -93,7 +92,6 @@ indent-style = "space"
 line-ending = "auto"
 
 [tool.pyrefly]
-required-version = "==1.4.1"
 preset = "all"
 python-platform = "linux"
 check-unannotated-defs = true

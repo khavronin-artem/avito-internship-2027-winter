@@ -17,5 +17,4 @@ uv sync
 | Линт | `uv run ruff check .` | Нет ошибок |
 | Формат | `uv run ruff format .` | Нет diff |
 | Типы | `uv run pyrefly check` | Нет ошибок типов |
-
-<!-- Команду сборки данных добавить после реализации src/i2i_rec/pipelines/build_data.py. -->
+| Сборка данных | `uv run python -m i2i_rec.pipelines.build_data` | Созданы `data/interim/interactions.parquet` и `data/interim/items.parquet` |

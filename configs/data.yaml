@@ -1,0 +1,12 @@
+raw:
+  history: data/raw/history.parquet
+  catalog: data/raw/catalog.parquet
+
+interim:
+  interactions: data/interim/interactions.parquet
+  items: data/interim/items.parquet
+
+event_types:
+  - view
+  - favorite
+  - first_text_message
