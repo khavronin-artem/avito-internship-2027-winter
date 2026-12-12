@@ -7,7 +7,6 @@ directory.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
@@ -18,43 +17,16 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 _CONFIG_PATH = _PROJECT_ROOT / "configs" / "data.yaml"
 
 
-@dataclass
-class RawPaths:
-    """Raw parquet locations."""
-
-    history: str = ""
-    catalog: str = ""
-
-
-@dataclass
-class InterimPaths:
-    """Interim parquet locations."""
-
-    interactions: str = ""
-    items: str = ""
-
-
-@dataclass
-class DataConfig:
-    """The canonical data layer config (paths and enum categories)."""
-
-    raw: RawPaths = field(default_factory=RawPaths)
-    interim: InterimPaths = field(default_factory=InterimPaths)
-    event_types: list[str] = field(default_factory=list)
-
-
-def load_config() -> DataConfig:
+def load_config() -> DictConfig:
     """Load the data config.
 
     Returns:
-        Config with raw/interim paths and enum categories.
+        Raw/interim paths and enum categories.
     """
-    schema = cast(DictConfig, OmegaConf.structured(DataConfig))
-    cfg = OmegaConf.merge(schema, OmegaConf.load(_CONFIG_PATH))
-    return cast(DataConfig, OmegaConf.to_object(cfg))
+    return cast(DictConfig, OmegaConf.load(_CONFIG_PATH))
 
 
-def _resolve(path: str) -> Path:
+def _resolve(path: str | Path) -> Path:
     """Resolve a repo-relative path from the config to an absolute path.
 
     Args:
@@ -66,7 +38,7 @@ def _resolve(path: str) -> Path:
     return _PROJECT_ROOT / path
 
 
-def read_history(cfg: DataConfig) -> pl.LazyFrame:
+def read_history(cfg: DictConfig) -> pl.LazyFrame:
     """Lazily scan the raw interaction log.
 
     Args:
@@ -75,10 +47,10 @@ def read_history(cfg: DataConfig) -> pl.LazyFrame:
     Returns:
         The raw history as a lazy frame.
     """
-    return pl.scan_parquet(_resolve(cfg.raw.history))
+    return pl.scan_parquet(_resolve(cfg.raw.history))  # pyrefly: ignore[explicit-any-use]
 
 
-def read_catalog(cfg: DataConfig) -> pl.LazyFrame:
+def read_catalog(cfg: DictConfig) -> pl.LazyFrame:
     """Lazily scan the raw catalog.
 
     Args:
@@ -87,24 +59,25 @@ def read_catalog(cfg: DataConfig) -> pl.LazyFrame:
     Returns:
         The raw catalog as a lazy frame.
     """
-    return pl.scan_parquet(_resolve(cfg.raw.catalog))
+    return pl.scan_parquet(_resolve(cfg.raw.catalog))  # pyrefly: ignore[explicit-any-use]
 
 
-def write_interactions(interactions: pl.LazyFrame, cfg: DataConfig) -> None:
+def write_interactions(interactions: pl.LazyFrame, cfg: DictConfig) -> None:
     """Materialize the cleaned interactions to interim storage.
 
     Args:
         interactions: The cleaned interactions lazy frame.
         cfg: The data config.
     """
-    interactions.sink_parquet(_resolve(cfg.interim.interactions))
+    interactions.sink_parquet(_resolve(cfg.interim.interactions))  # pyrefly: ignore[explicit-any-use]
 
 
-def write_items(items: pl.LazyFrame, cfg: DataConfig) -> None:
+def write_items(items: pl.LazyFrame, cfg: DictConfig) -> None:
     """Materialize the cleaned items to interim storage.
 
     Args:
         items: The cleaned items lazy frame.
         cfg: The data config.
     """
-    items.sink_parquet(_resolve(cfg.interim.items))
+    # `items` shadows dict's `.items` method, so it is read by subscript.
+    items.sink_parquet(_resolve(cfg.interim["items"]))  # pyrefly: ignore[explicit-any-use]

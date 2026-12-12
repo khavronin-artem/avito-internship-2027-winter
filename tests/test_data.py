@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
+from omegaconf import OmegaConf
 
 from i2i_rec.data import io
 from i2i_rec.data.clean import clean_interactions, clean_items
@@ -172,8 +173,14 @@ def test_clean_items_keeps_null_region(catalog: pl.LazyFrame) -> None:
 def test_load_config() -> None:
     """The data config deserializes to the repo-relative paths and categories."""
     cfg = io.load_config()
-    assert cfg.raw.history == "data/raw/history.parquet"
-    assert cfg.raw.catalog == "data/raw/catalog.parquet"
-    assert cfg.interim.interactions == "data/interim/interactions.parquet"
-    assert cfg.interim.items == "data/interim/items.parquet"
-    assert cfg.event_types == EVENT_TYPES
+    assert OmegaConf.to_container(cfg) == {
+        "raw": {
+            "history": "data/raw/history.parquet",
+            "catalog": "data/raw/catalog.parquet",
+        },
+        "interim": {
+            "interactions": "data/interim/interactions.parquet",
+            "items": "data/interim/items.parquet",
+        },
+        "event_types": EVENT_TYPES,
+    }
