@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
     cat <<'EOF'
 Usage: scripts/cloud up | sync-data | import-mlflow | run [Hydra overrides...]
-       scripts/cloud logs JOB_ID | ui | down
+       scripts/cloud logs JOB_ID | ui | pull-mlflow | down
 Set I2I_CLOUD_CONFIG to override infra/yandex/.env.
 EOF
 }
@@ -13,7 +13,7 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 action=${1:-help}
 case "$action" in
     help|-h|--help) usage; exit ;;
-    up|sync-data|import-mlflow|run|logs|ui|down) shift ;;
+    up|sync-data|import-mlflow|pull-mlflow|run|logs|ui|down) shift ;;
     *) usage >&2; exit 2 ;;
 esac
 
@@ -43,10 +43,11 @@ connect() {
         -o "HostKeyAlias=yc-$id" -o StrictHostKeyChecking=accept-new)
 }
 remote() { ssh "${ssh_args[@]}" "$host" "$@"; }
-transfer() {
+with_transport() {
     PATH="$infra:$PATH" RSYNC_SSH_KEY="$SSH_KEY" RSYNC_HOST_KEY_ALIAS="yc-$id" \
-        rsync -a --partial-dir=.rsync-partial -e rsync-ssh "$@"
+        "$@"
 }
+transfer() { with_transport rsync -a --partial-dir=.rsync-partial -e rsync-ssh "$@"; }
 stage_code() {
     git bundle create "$work/code.bundle" HEAD
     revision=$(git bundle list-heads "$work/code.bundle" HEAD | cut -d ' ' -f 1)
@@ -129,6 +130,18 @@ SQL
         transfer "$work/mlflow.db" mlruns "$host:$stage/"
         remote "flock -n $lock mv -nT $stage $remote_root/tracking && test ! -e $stage" ||
             die "Import not installed; staged copy remains at $stage."
+        ;;
+    pull-mlflow)
+        connect
+        remote "bash -s -- $remote_root/tracking/mlflow.db" > "$work/cloud.db" <<'REMOTE'
+set -euo pipefail
+snapshot_dir=$(mktemp -d)
+trap 'rm -rf -- "$snapshot_dir"' EXIT
+sqlite3 -bail -readonly "$1" ".backup $snapshot_dir/mlflow.db"
+cat "$snapshot_dir/mlflow.db"
+REMOTE
+        with_transport uv run --locked --no-dev python \
+            "$infra/pull-mlflow.py" "$work/cloud.db" "$host"
         ;;
     run)
         connect
