@@ -67,7 +67,7 @@ Proposed
      матрицы) — обучаются один раз на срезе `ts < T-6h` и переиспользуются для всех
       запросов текущего запуска: MF, Item2Vec, LightGNN, ItemKNN, Swing,
       EASE.
-   Для co-visitation [T-002](../../tasks/T-002.md) задаёт точный расчёт до anchor.
+   Для co-visitation [T-002](../../tasks/done/T-002.md) задаёт точный расчёт до anchor.
 
 3. **Контракт моделей — API scikit-learn, а не самописный протокол.** Общий базовый
    класс `BaseRecommender(sklearn.base.BaseEstimator)`:

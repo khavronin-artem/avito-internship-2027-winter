@@ -48,8 +48,15 @@ uv run python -m i2i_rec.pipelines.build_popularity
 ## Валидация и выгрузка
 
 После сборки данных запустите команды из корня репозитория. `model=popularity`
-выбирает [базовую модель](../configs/model/popularity.yaml); `model.lookback_days`
-переопределяет длину окна. Другой класс можно передать через `model._target_`.
+выбирает [базовую модель популярности](../configs/model/popularity.yaml);
+`model.lookback_days` переопределяет длину её окна. Команда
+`uv run i2i-rec model=covisitation` запускает валидацию
+[Jaccard по общим пользователям](../configs/model/covisitation.yaml).
+Для её выгрузки передайте `model=covisitation` во второй команде ниже.
+Временные разделы истории модель пишет в системный
+временный каталог (`TMPDIR` в Linux); для полного набора данных укажите каталог
+на диске, если системный временный каталог находится в оперативной памяти.
+Другой класс можно передать через `model._target_`.
 Для каждой отсечки валидации обучается отдельный клон модели.
 
 ```sh
@@ -80,3 +87,25 @@ uv run mlflow artifacts download --run-id "$submission_id" --artifact-path answe
 Там же доступны `config.yaml` с разрешённой конфигурацией и `inputs.json` с путями
 и SHA-256 входных Parquet-файлов. Класс модели и Git-ревизия записаны в тегах;
 `validation_run_id` можно опустить, если отдельной валидации не было.
+
+### Имена запусков MLflow
+
+Сравнивайте модели в одном эксперименте проекта (рекомендуемое имя — `avito-i2i`;
+локально сейчас используется `Default`). Формат имени запуска:
+`<модель-вариант> / <этап> / <отсечки>`.
+
+- `popularity-7d / val / d7-14-21` — валидация за 7, 14 и 21 день до сбора.
+- `covisitation-jaccard / val / d7-14-21` — тот же сплит для Jaccard.
+- `covisitation-jaccard / export / T0` — выгрузка на момент сбора.
+
+Для повторов добавляйте короткую метку изменения или первые восемь символов ID
+запуска: `popularity-7d / val / d7-14-21 / b3bcd052`. Точные параметры и связь
+с валидацией берите из `config.yaml` и тегов запуска.
+
+Конвейер пока создаёт запуски с именами `validation` и `submission`.
+Переименовать существующий запуск можно в UI или через API в том же хранилище:
+
+```sh
+uv run python -c 'import sys; from mlflow import MlflowClient; MlflowClient().update_run(sys.argv[1], name=sys.argv[2])' \
+  "$validation_id" 'popularity-7d / val / d7-14-21'
+```

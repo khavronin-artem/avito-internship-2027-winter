@@ -31,7 +31,9 @@ class PredictionBatch:
 class BaseRecommender(BaseEstimator, ABC):
     """Use sklearn's estimator lifecycle with point-in-time Polars inputs."""
 
-    chronological_requests: ClassVar[bool] = False  # Keep output in input order.
+    # Checker output stays in input order regardless of scoring order.
+    chronological_requests: ClassVar[bool] = False
+    catalog_order_requests: ClassVar[bool] = False
 
     @abstractmethod
     def fit(self, x: TrainingSnapshot, y: pl.Series | None = None) -> Self:
@@ -63,6 +65,22 @@ class BaseRecommender(BaseEstimator, ABC):
             ascending ID, or None to score the filtered pool with predict.
         """
         return None
+
+    def shortlist_for_anchor(
+        self,
+        key: CatalogKey,
+        shard: pl.DataFrame,
+        _anchor_item_id: int,
+        anchor_us: int,
+        limit: int,
+        /,
+    ) -> list[int] | None:
+        """Allow anchor-dependent models to provide an exact shard shortlist.
+
+        Returns:
+            The same pre-exclusion ranking as ``shortlist``, or None.
+        """
+        return self.shortlist(key, shard, anchor_us, limit)
 
     @abstractmethod
     def predict(self, x: PredictionBatch) -> pl.Series:

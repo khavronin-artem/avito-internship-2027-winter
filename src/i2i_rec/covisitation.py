@@ -1,0 +1,169 @@
+"""Rank items by point-in-time Jaccard similarity over their users."""
+
+from __future__ import annotations
+
+from bisect import bisect_left
+from collections import Counter
+from collections.abc import Iterator
+from heapq import nsmallest
+from itertools import islice
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import ClassVar, Self, cast, override
+
+import polars as pl
+
+from i2i_rec.models import (
+    BaseRecommender,
+    CatalogKey,
+    PredictionBatch,
+    TrainingSnapshot,
+)
+
+# Consecutive ranges let catalog-ordered requests reuse one partition at a time.
+_BUCKET_WIDTH = 1 << 24
+
+type Postings = dict[int, tuple[list[int], list[int]]]
+_EMPTY_POSTINGS: tuple[list[int], list[int]] = ([], [])
+
+
+def _postings(pairs: pl.DataFrame, key: str, value: str) -> Postings:
+    grouped = pairs.group_by(key).agg("ts", value)
+    return {
+        ident: (times, ids)
+        for ident, times, ids in cast(
+            "Iterator[tuple[int, list[int], list[int]]]", grouped.iter_rows()
+        )
+    }
+
+
+class _HistoryIndex:
+    def __init__(self, history: pl.LazyFrame) -> None:
+        pairs = (
+            history.group_by("user_id", "item_id")
+            .agg(pl.col("ts").min())
+            .sort("ts")
+            .collect(engine="streaming")
+        )
+        self.by_item = _postings(pairs, "item_id", "user_id")
+        self.by_user = _postings(pairs, "user_id", "item_id")
+
+    def scores(self, anchor: int, ts: int, eligible: set[int]) -> dict[int, float]:
+        """Return positive Jaccard scores among the eligible items."""
+        times, users = self.by_item.get(anchor, _EMPTY_POSTINGS)
+        anchor_count = bisect_left(times, ts)
+        shared: Counter[int] = Counter()
+        for user in users[:anchor_count]:
+            times, items = self.by_user[user]
+            shared.update(items[: bisect_left(times, ts)])
+        return {
+            item: count
+            / (anchor_count + bisect_left(self.by_item[item][0], ts) - count)
+            for item, count in shared.items()
+            if item in eligible
+        }
+
+
+class CovisitationRecommender(BaseRecommender):
+    """Score from distinct user sets strictly before the request anchor."""
+
+    catalog_order_requests: ClassVar[bool] = True
+
+    def __init__(self) -> None:
+        """Initialize an unfitted index."""
+        self._catalog: pl.DataFrame | None = None
+        self._partitions: TemporaryDirectory[str] | None = None
+        self._bucket: int | None = None
+        self._index: _HistoryIndex | None = None
+        self._key: CatalogKey | None = None
+        self._ids: list[int] = []
+        self._eligible: set[int] = set()
+
+    @override
+    def fit(self, x: TrainingSnapshot, y: pl.Series | None = None) -> Self:
+        """Set the active catalog and discard the previous history.
+
+        Returns:
+            This fitted estimator.
+        """
+        self._catalog = x.items.select("item_id", "microcat_id")
+        self._partitions = None
+        self._bucket = self._index = self._key = None
+        self._ids = []
+        self._eligible = set()
+        return self
+
+    @override
+    def prepare_history(self, history: pl.LazyFrame) -> None:
+        """Partition active-item history in one streaming pass."""
+        if self._catalog is None:
+            return
+        partitions = TemporaryDirectory(prefix="covisitation-")
+        catalog = self._catalog.lazy().select(
+            "item_id", bucket=pl.col("microcat_id") // _BUCKET_WIDTH
+        )
+        _ = (
+            history.select("user_id", "item_id", "ts")
+            .join(catalog, on="item_id", how="inner")
+            .sink_parquet(
+                pl.PartitionBy(partitions.name, key="bucket", include_key=False),
+                mkdir=True,
+                maintain_order=False,
+            )
+        )
+        self._partitions = partitions
+        self._bucket = self._index = None
+
+    def _history_for(self, microcat: int) -> _HistoryIndex | None:
+        if self._partitions is None:
+            return None
+        bucket = microcat // _BUCKET_WIDTH
+        if bucket != self._bucket:
+            self._index = None
+            path = Path(self._partitions.name) / f"bucket={bucket}"
+            if path.is_dir():
+                self._index = _HistoryIndex(pl.scan_parquet(path / "*.parquet"))
+            self._bucket = bucket
+        return self._index
+
+    @override
+    def predict(self, x: PredictionBatch) -> pl.Series:
+        """Return exact Jaccard scores in candidate row order."""
+        if x.candidates.is_empty():
+            return pl.Series("score", [], dtype=pl.Float64)
+        anchor = cast(int, x.candidates["anchor_item_id"][0])
+        ts = cast(int, x.candidates["anchor_view_offset_us"][0])
+        ids = cast("list[int]", x.candidates["item_id"].to_list())
+        if self._partitions is not None and "microcat_id" in x.candidates.columns:
+            index = self._history_for(cast(int, x.candidates["microcat_id"][0]))
+        else:
+            index = _HistoryIndex(x.history)
+        scores = index.scores(anchor, ts, set(ids)) if index is not None else {}
+        return pl.Series("score", [scores.get(item, 0.0) for item in ids])
+
+    @override
+    def shortlist_for_anchor(
+        self,
+        key: CatalogKey,
+        shard: pl.DataFrame,
+        anchor_item_id: int,
+        anchor_us: int,
+        limit: int,
+        /,
+    ) -> list[int] | None:
+        """Return exact top items from the entire shard, before shared exclusions."""
+        if self._partitions is None:
+            return None
+        if key != self._key:
+            self._ids = cast("list[int]", shard["item_id"].sort().to_list())
+            self._eligible = set(self._ids)
+            self._key = key
+        index = self._history_for(key[0])
+        scores = (
+            index.scores(anchor_item_id, anchor_us, self._eligible)
+            if index is not None
+            else {}
+        )
+        best = nsmallest(limit, scores, key=lambda item: (-scores[item], item))
+        zeros = (item for item in self._ids if item not in scores)
+        return [*best, *islice(zeros, limit - len(best))]

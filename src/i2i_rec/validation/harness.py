@@ -85,7 +85,9 @@ class _Ranker:
         contacted = self.contacts.get(user, set())
         excluded = excluded_items(anchor, contacted)
         # At most len(excluded) higher-ranked items can be removed.
-        shortlist = self.model.shortlist(key, shard, offset, k + len(excluded))
+        shortlist = self.model.shortlist_for_anchor(
+            key, shard, anchor, offset, k + len(excluded)
+        )
         if shortlist is not None:
             return [item for item in shortlist if item not in excluded][:k]
         pool = build_pool(anchor, shard, contacted)
@@ -107,14 +109,15 @@ class _Ranker:
         Yields:
             Item IDs for each request in checker row order.
         """
-        if not self.model.chronological_requests:
+        order = _request_order(self.model)
+        if len(order) == 0:
             for row in requests.iter_rows():
                 yield self.rank(cast("Request", row), MAX_RECOMMENDATIONS)
             return
         rankings: list[list[int]] = [[] for _ in range(requests.height)]
         ordered = cast(
             "Iterator[tuple[int, int, int, int, int | None, int | None]]",
-            requests.with_row_index().sort("anchor_view_offset_us").iter_rows(),
+            requests.with_row_index().sort(order).iter_rows(),
         )
         for index, user, anchor, offset, microcat, region in ordered:
             rankings[index] = self.rank(
@@ -128,6 +131,13 @@ def _pools(items: pl.DataFrame) -> dict[CatalogKey, pl.DataFrame]:
         "dict[CatalogKey, pl.DataFrame]",
         items.partition_by("microcat_id", "region_id", as_dict=True),
     )
+
+
+def _request_order(model: BaseRecommender) -> list[str]:
+    order = ["microcat_id", "region_id"] if model.catalog_order_requests else []
+    if model.chronological_requests:
+        order.append("anchor_view_offset_us")
+    return order
 
 
 def run_validation(
@@ -154,8 +164,9 @@ def run_validation(
     ndcg_total = recall_total = 0.0
     n_scored = 0
     requests = split.requests
-    if model.chronological_requests:
-        requests = requests.sort("anchor_view_offset_us")
+    order = _request_order(model)
+    if len(order) > 0:
+        requests = requests.sort(order)
     for row in requests.iter_rows():
         request = cast("Request", row)
         user, anchor, _, microcat, region = request
