@@ -13,6 +13,7 @@ model:
 model_variant: null
 run_label: null
 answers_dir: null
+include_extra: false
 validation_run_id: null
 
 hydra:

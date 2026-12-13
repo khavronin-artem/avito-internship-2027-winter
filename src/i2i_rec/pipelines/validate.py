@@ -1,4 +1,4 @@
-"""Run configured rolling validation, or export both checker answers."""
+"""Run configured rolling validation or export checker answers at T=0."""
 
 from __future__ import annotations
 
@@ -27,6 +27,8 @@ from i2i_rec.validation.split import DAY_US, HOUR_US
 _INVALID_MODEL = "model must be a configuration mapping"
 _INVALID_TARGET = "model._target_ must be a class path"
 _INVALID_OUTPUT = "answers_dir must be a path"
+_INVALID_INCLUDE_EXTRA = "include_extra must be a boolean"
+_EXTRA_REQUIRES_EXPORT = "include_extra=true requires answers_dir for a T=0 export"
 _INVALID_ESTIMATOR = "model must instantiate a BaseRecommender"
 _INVALID_RUN_ID = "validation_run_id must be a string"
 
@@ -90,13 +92,7 @@ def _run_name(
     return f"{name} / {label}" if label is not None else name
 
 
-@hydra.main(config_path=str(PROJECT_ROOT / "configs"), config_name="run")
-def main(cfg: DictConfig) -> None:
-    """Run rolling validation or export checker answers from a composed config.
-
-    Raises:
-        TypeError: If the model, output path or validation run ID has an invalid type.
-    """
+def _instantiate_model(cfg: DictConfig) -> BaseRecommender:
     model_cfg: object = cfg["model"]
     if not isinstance(model_cfg, DictConfig):
         raise TypeError(_INVALID_MODEL)
@@ -106,6 +102,18 @@ def main(cfg: DictConfig) -> None:
     model: object = instantiate(model_cfg, _execution_whitelist_=target)
     if not isinstance(model, BaseRecommender):
         raise TypeError(_INVALID_ESTIMATOR)
+    return model
+
+
+@hydra.main(config_path=str(PROJECT_ROOT / "configs"), config_name="run")
+def main(cfg: DictConfig) -> None:
+    """Run rolling validation or export checker answers from a composed config.
+
+    Raises:
+        TypeError: If a model or export setting has an invalid type.
+        ValueError: If extended requests are enabled without an export.
+    """
+    model = _instantiate_model(cfg)
     data = read_section(cfg, "data", DataConfig)
     paths = {
         "interactions": data_path(data.interim.interactions),
@@ -114,6 +122,11 @@ def main(cfg: DictConfig) -> None:
     interactions = pl.scan_parquet(paths["interactions"])
     items = pl.scan_parquet(paths["items"])
     output_dir: object = cfg["answers_dir"]
+    include_extra: object = cfg.get("include_extra", False)
+    if not isinstance(include_extra, bool):
+        raise TypeError(_INVALID_INCLUDE_EXTRA)
+    if include_extra and output_dir is None:
+        raise ValueError(_EXTRA_REQUIRES_EXPORT)
     validation_run_id: object = cfg["validation_run_id"]
     if validation_run_id is not None and not isinstance(validation_run_id, str):
         raise TypeError(_INVALID_RUN_ID)
@@ -123,10 +136,9 @@ def main(cfg: DictConfig) -> None:
     if output_dir is not None and not isinstance(output_dir, str):
         raise TypeError(_INVALID_OUTPUT)
     if output_dir is not None:
-        paths.update(
-            requests=data_path(data.raw.requests),
-            requests_extra=data_path(data.raw.requests_extra),
-        )
+        paths["requests"] = data_path(data.raw.requests)
+        if include_extra:
+            paths["requests_extra"] = data_path(data.raw.requests_extra)
         if validation_run_id is not None:
             tags["validation_run_id"] = validation_run_id
     validation = (
@@ -147,14 +159,14 @@ def main(cfg: DictConfig) -> None:
             )
             _log_validation(result)
         elif output_dir is not None:
+            requests = pl.scan_parquet(paths["requests"])
             answers = write_answers(
                 model,
                 interactions,
                 items,
-                (
-                    pl.scan_parquet(paths["requests"]),
-                    pl.scan_parquet(paths["requests_extra"]),
-                ),
+                (requests, pl.scan_parquet(paths["requests_extra"]))
+                if include_extra
+                else (requests,),
                 Path(output_dir),
             )
             for answer in answers:

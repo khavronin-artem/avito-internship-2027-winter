@@ -237,15 +237,16 @@ def write_answers(
     model: BaseRecommender,
     interactions: pl.LazyFrame,
     items: pl.LazyFrame,
-    requests: tuple[pl.LazyFrame, pl.LazyFrame],
+    requests: tuple[pl.LazyFrame] | tuple[pl.LazyFrame, pl.LazyFrame],
     output_dir: Path,
-) -> tuple[Path, Path]:
-    """Fit the submission snapshot, then export both request sets with shared ranking.
+) -> tuple[Path, ...]:
+    """Fit the submission snapshot, then export the requested checker files.
 
-    ``requests`` contains the main and extended request tables, in that order.
+    ``requests`` contains the main request table, optionally followed by the
+    extended request table.
 
     Returns:
-        Paths to the two completed checker files, in the same order.
+        Paths to the completed checker files, in request table order.
 
     Raises:
         ValueError: If supplied anchors are outside the supported request window.
@@ -290,13 +291,13 @@ def write_answers(
     model.prepare_history(history)
     ranker = _Ranker(model, _pools(catalog), contacts, history)
     output_dir.mkdir(parents=True, exist_ok=True)
-    answer = output_dir / "answer.csv"
-    answer_extra = output_dir / "answer_extra.csv"
+    filenames = ("answer.csv", "answer_extra.csv")[: len(requests)]
+    answers = tuple(output_dir / name for name in filenames)
     with TemporaryDirectory(dir=output_dir) as staging:
-        for path, frame in zip((answer, answer_extra), request_sets, strict=True):
+        for path, frame in zip(answers, request_sets, strict=True):
             request_ids = cast("list[str]", frame["request_id"].to_list())
             rankings = ranker.submission_rankings(frame.drop("request_id"))
             write_answer(request_ids, rankings, Path(staging) / path.name)
-        for path in (answer, answer_extra):
+        for path in answers:
             _ = (Path(staging) / path.name).replace(path)
-    return answer, answer_extra
+    return answers

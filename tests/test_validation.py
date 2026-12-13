@@ -400,14 +400,14 @@ def test_popularity_window() -> None:
     ("model_config", "expected_model"),
     [
         (
-            (["model=popularity", "model.lookback_days=2"], "popularity-2d"),
+            (["model=popularity", "model.lookback_days=2"], "popularity-2d", True),
             {
                 "_target_": "i2i_rec.popularity.PopularityRecommender",
                 "lookback_days": 2,
             },
         ),
         (
-            (["model=itemknn"], "itemknn-cosine"),
+            (["model=itemknn"], "itemknn-cosine", False),
             {"_target_": "i2i_rec.itemknn.ItemKNNRecommender"},
         ),
     ],
@@ -417,11 +417,11 @@ def test_cli_tracks_validation_and_submission(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    model_config: tuple[list[str], str],
+    model_config: tuple[list[str], str, bool],
     expected_model: dict[str, str | int],
 ) -> None:
-    """Record validation overrides and both checker files in separate runs."""
-    model_overrides, variant = model_config
+    """Track main-only and extended exports without requiring unused inputs."""
+    model_overrides, variant, include_extra = model_config
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'test.db'}")
     items, interactions = _e2e_inputs()
@@ -438,6 +438,7 @@ def test_cli_tracks_validation_and_submission(
             "anchor_view_offset_us": [-H, -2 * H],
         }
     ).write_parquet(requests_path)
+    extra_path = tmp_path / "requests_extra.parquet"
 
     with initialize_config_dir(config_dir=str(PROJECT_ROOT / "configs")):
         cfg = compose(
@@ -447,7 +448,7 @@ def test_cli_tracks_validation_and_submission(
                 f"data.interim.items={items_path}",
                 f"data.interim.interactions={interactions_path}",
                 f"data.raw.requests={requests_path}",
-                f"data.raw.requests_extra={requests_path}",
+                f"data.raw.requests_extra={extra_path}",
                 "validation.days=[1,2]",
             ],
         )
@@ -470,6 +471,9 @@ def test_cli_tracks_validation_and_submission(
     OmegaConf.update(cfg, "answers_dir", str(tmp_path / "answers"))
     OmegaConf.update(cfg, "validation_run_id", validation_id)
     OmegaConf.update(cfg, "run_label", "retry")
+    if include_extra:
+        pl.read_parquet(requests_path).reverse().write_parquet(extra_path)
+        OmegaConf.update(cfg, "include_extra", True)
     validate(cfg)
     submission_id = capsys.readouterr().out.strip()
     assert submission_id != validation_id
@@ -478,13 +482,37 @@ def test_cli_tracks_validation_and_submission(
     assert run.data.tags["validation_run_id"] == validation_id
     assert run.data.tags["model_class"] == expected_model["_target_"]
     assert len(run.data.tags["mlflow.source.git.commit"]) == 40
-    for name in ("answer.csv", "answer_extra.csv"):
+    _assert_export_files(
+        tmp_path, submission_id, expected_model, include_extra=include_extra
+    )
+
+
+def _assert_export_files(
+    tmp_path: Path,
+    submission_id: str,
+    expected_model: dict[str, str | int],
+    *,
+    include_extra: bool,
+) -> None:
+    expected_answers = {"answer.csv": "r_later,12\nr_earlier,11 12\n"}
+    if include_extra:
+        expected_answers["answer_extra.csv"] = "r_earlier,11 12\nr_later,12\n"
+    assert {path.name for path in (tmp_path / "answers").iterdir()} == set(
+        expected_answers
+    )
+    assert {
+        info.path for info in mlflow.artifacts.list_artifacts(run_id=submission_id)
+    } == {
+        *expected_answers,
+        "config.yaml",
+        "inputs.json",
+    }
+    for name, rows in expected_answers.items():
         artifact = mlflow.artifacts.download_artifacts(
             run_id=submission_id, artifact_path=name
         )
         assert (
-            Path(artifact).read_text(encoding="utf-8")
-            == "request_id,item_ids\nr_later,12\nr_earlier,11 12\n"
+            Path(artifact).read_text(encoding="utf-8") == f"request_id,item_ids\n{rows}"
         )
     config = mlflow.artifacts.download_artifacts(
         run_id=submission_id, artifact_path="config.yaml"
@@ -493,7 +521,12 @@ def test_cli_tracks_validation_and_submission(
     inputs = mlflow.artifacts.download_artifacts(
         run_id=submission_id, artifact_path="inputs.json"
     )
-    assert json.loads(Path(inputs).read_text(encoding="utf-8"))["requests"] == {
+    provenance = cast(
+        "dict[str, dict[str, str]]", json.loads(Path(inputs).read_bytes())
+    )
+    assert ("requests_extra" in provenance) == include_extra
+    requests_path = tmp_path / "requests.parquet"
+    assert provenance["requests"] == {
         "path": str(requests_path),
         "sha256": sha256(requests_path.read_bytes()).hexdigest(),
     }

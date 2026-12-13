@@ -74,7 +74,6 @@ submission_id=$(uv run i2i-rec model=popularity "answers_dir=$answers_dir" "vali
 uv run mlflow runs describe --run-id "$validation_id"
 download_dir=$(mktemp -d)
 uv run mlflow artifacts download --run-id "$submission_id" --artifact-path answer.csv --dst-path "$download_dir"
-uv run mlflow artifacts download --run-id "$submission_id" --artifact-path answer_extra.csv --dst-path "$download_dir"
 ```
 
 В `data.metrics` ключи `ndcg_at_10` и `recall_at_100` содержат средние по отсечкам.
@@ -84,10 +83,12 @@ uv run mlflow artifacts download --run-id "$submission_id" --artifact-path answe
 Отсечки заданы в [`configs/validation.yaml`](../configs/validation.yaml);
 например, `validation.days=[3,7,14]` переопределяет их для одного запуска.
 
-Выгрузка при `T=0` сохраняет оба CSV в `$answers_dir` и в одном запуске MLflow.
-Там же доступны `config.yaml` с разрешённой конфигурацией и `inputs.json` с путями
-и SHA-256 входных Parquet-файлов. Класс модели и Git-ревизия записаны в тегах;
-`validation_run_id` можно опустить, если отдельной валидации не было.
+Выгрузка при `T=0` по умолчанию обрабатывает только `requests.parquet` и сохраняет
+`answer.csv` в `$answers_dir` и в MLflow. Для полной выгрузки под задачу на платформе
+добавьте `include_extra=true`: в том же запуске появится `answer_extra.csv`.
+В MLflow также доступны `config.yaml` с разрешённой конфигурацией и `inputs.json`
+с путями и SHA-256 использованных Parquet-файлов. Класс модели и Git-ревизия
+записаны в тегах; `validation_run_id` можно опустить, если отдельной валидации не было.
 
 ### Имена запусков MLflow
 
@@ -128,8 +129,8 @@ scripts/cloud down
 аргументы Hydra, что локальный CLI. Отключение от SSH не останавливает задание.
 Журнал содержит ошибки, MLflow run ID успешного прогона и замер пиковой RAM.
 Для выгрузки передайте, например, `answers_dir=/srv/i2i/answers`. После её
-завершения `pull-mlflow` скачает `answer.csv` и `answer_extra.csv` вместе
-с остальными артефактами и выведет локальные пути к CSV. Между прогонами
+завершения `pull-mlflow` скачает созданные CSV вместе с остальными артефактами
+и выведет локальные пути к ним. Между прогонами
 `down` останавливает ВМ, сохраняя диск.
 
 Импортируйте `mlflow.db` и `mlruns/` после завершения локальных прогонов. Команда
