@@ -18,6 +18,7 @@ from i2i_rec.models import (
     BaseRecommender,
     CatalogKey,
     PredictionBatch,
+    ShortlistRequest,
     TrainingSnapshot,
 )
 from i2i_rec.pipelines.rank import (
@@ -106,6 +107,38 @@ class _Ranker:
         )
         return rank_items(pool, scores, k)
 
+    def rank_many(self, requests: Iterator[Request], k: int) -> Iterator[list[int]]:
+        """Rank requests in order with the shared candidate exclusions.
+
+        Yields:
+            Up to ``k`` eligible IDs per request.
+        """
+        if not self.model.batch_shortlists:
+            for request in requests:
+                yield self.rank(request, k)
+            return
+
+        batch: list[ShortlistRequest] = []
+        indices: list[int] = []
+        rankings: list[list[int]] = []
+        for index, (user, anchor, offset, microcat, region) in enumerate(requests):
+            rankings.append([])
+            if microcat is None or (microcat, region) not in self.pools:
+                continue
+            excluded = excluded_items(anchor, self.contacts.get(user, set()))
+            batch.append(
+                ShortlistRequest(
+                    (microcat, region), user, anchor, offset, k + len(excluded)
+                )
+            )
+            indices.append(index)
+
+        shortlists = self.model.shortlist_requests(batch, self.pools)
+        for index, row, shortlist in zip(indices, batch, shortlists, strict=True):
+            excluded = excluded_items(row.anchor, self.contacts.get(row.user, set()))
+            rankings[index] = [item for item in shortlist if item not in excluded][:k]
+        yield from rankings
+
     def submission_rankings(self, requests: pl.DataFrame) -> Iterator[list[int]]:
         """Rank in the model's preferred order.
 
@@ -114,8 +147,9 @@ class _Ranker:
         """
         order = _request_order(self.model)
         if len(order) == 0:
-            for row in requests.iter_rows():
-                yield self.rank(cast("Request", row), MAX_RECOMMENDATIONS)
+            yield from self.rank_many(
+                cast("Iterator[Request]", requests.iter_rows()), MAX_RECOMMENDATIONS
+            )
             return
         rankings: list[list[int]] = [[] for _ in range(requests.height)]
         ordered = cast(
@@ -143,6 +177,17 @@ def _request_order(model: BaseRecommender) -> list[str]:
     return order
 
 
+def _labeled_requests(
+    requests: pl.DataFrame, split: Split
+) -> Iterator[tuple[Request, set[int]]]:
+    for request in cast("Iterator[Request]", requests.iter_rows()):
+        user, anchor, _, microcat, region = request
+        if microcat is not None:
+            relevant = split.labels.get((user, microcat, region), set()) - {anchor}
+            if len(relevant) > 0:
+                yield request, relevant
+
+
 def run_validation(
     model: BaseRecommender,
     split: Split,
@@ -163,21 +208,17 @@ def run_validation(
     items = split.items.collect()
     _ = model.fit(TrainingSnapshot(split.train, items))
     model.log_anchor_coverage(split.requests["anchor_item_id"])
-    model.prepare_history(split.history)
+    model.prepare_requests(split.history, split.requests)
     ranker = _Ranker(model, _pools(items), split.already_messaged, split.history)
     ndcg_total = recall_total = 0.0
     n_scored = 0
     requests = split.requests.sort(_request_order(model))
     started = perf_counter()
-    for row in requests.iter_rows():
-        request = cast("Request", row)
-        user, anchor, _, microcat, region = request
-        if microcat is None:
-            continue
-        relevant = split.labels.get((user, microcat, region), set()) - {anchor}
-        if len(relevant) == 0:
-            continue
-        ranked = ranker.rank(request, max(ndcg_k, recall_k))
+    labeled = list(_labeled_requests(requests, split))
+    ranked_requests = ranker.rank_many(
+        (request for request, _ in labeled), max(ndcg_k, recall_k)
+    )
+    for (_, relevant), ranked in zip(labeled, ranked_requests, strict=True):
         ndcg_total += ndcg_at_k(ranked, relevant, ndcg_k)
         recall_total += recall_at_k(ranked, relevant, recall_k)
         n_scored += 1
@@ -293,7 +334,12 @@ def write_answers(
     _ = model.fit(
         TrainingSnapshot(history.filter(pl.col("ts") < -TRAIN_GAP_US), catalog)
     )
-    model.prepare_history(history)
+    model.prepare_requests(
+        history,
+        pl.concat([frame.drop("request_id") for frame in request_sets])
+        if model.batch_shortlists
+        else request_sets[0],
+    )
     ranker = _Ranker(model, _pools(catalog), contacts, history)
     output_dir.mkdir(parents=True, exist_ok=True)
     filenames = ("answer.csv", "answer_extra.csv")[: len(requests)]

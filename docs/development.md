@@ -71,6 +71,11 @@ uv run python -m i2i_rec.pipelines.build_popularity
 При локальном запуске укажите дисковый каталог через `TMPDIR`. Выгрузка
 использует те же аргументы, что пример ниже.
 
+`model=personalized` выбирает [персонализированный Jaccard](../configs/model/personalized.yaml).
+`model.workers=1` включает последовательный расчёт, а `model.history_weight=0`
+оставляет только оценку anchor. Полная выгрузка на ВМ:
+`scripts/cloud run model=personalized answers_dir=/srv/i2i/answers/personalized include_extra=true`.
+
 ```sh
 validation_id=$(uv run i2i-rec model=popularity)
 answers_dir=$(mktemp -d)

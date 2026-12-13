@@ -420,8 +420,16 @@ def test_popularity_window() -> None:
                 "num_threads": 4,
             },
         ),
+        (
+            (["model=personalized"], "personalized-covisitation", True),
+            {
+                "_target_": "i2i_rec.personalized.PersonalizedRecommender",
+                "history_weight": 0.5,
+                "workers": 4,
+            },
+        ),
     ],
-    ids=["popularity", "itemknn", "als"],
+    ids=["popularity", "itemknn", "als", "personalized"],
 )
 def test_cli_tracks_validation_and_submission(
     tmp_path: Path,

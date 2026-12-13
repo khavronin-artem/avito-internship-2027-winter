@@ -27,6 +27,16 @@ type Postings = dict[int, tuple[list[int], list[int]]]
 _EMPTY_POSTINGS: tuple[list[int], list[int]] = ([], [])
 
 
+def _jaccard(shared: int, anchor_count: int, item_count: int) -> float:
+    return shared / (anchor_count + item_count - shared)
+
+
+def _top_items(scores: dict[int, float], ids: list[int], limit: int) -> list[int]:
+    best = nsmallest(limit, scores, key=lambda item: (-scores[item], item))
+    zeros = (item for item in ids if item not in scores)
+    return [*best, *islice(zeros, limit - len(best))]
+
+
 def _postings(pairs: pl.DataFrame, key: str, value: str) -> Postings:
     grouped = pairs.group_by(key).agg("ts", value)
     return {
@@ -92,9 +102,7 @@ class CovisitationRecommender(BaseRecommender):
         self._ids: list[int] = []
         self._eligible: set[int] = set()
 
-    @staticmethod
-    def _similarity(shared: int, anchor_count: int, item_count: int) -> float:
-        return shared / (anchor_count + item_count - shared)
+    _similarity = staticmethod(_jaccard)
 
     @override
     def fit(self, x: TrainingSnapshot, y: pl.Series | None = None) -> Self:
@@ -185,6 +193,4 @@ class CovisitationRecommender(BaseRecommender):
             if index is not None
             else {}
         )
-        best = nsmallest(limit, scores, key=lambda item: (-scores[item], item))
-        zeros = (item for item in self._ids if item not in scores)
-        return [*best, *islice(zeros, limit - len(best))]
+        return _top_items(scores, self._ids, limit)

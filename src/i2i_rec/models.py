@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar, Self
 
@@ -10,6 +11,17 @@ import polars as pl
 from sklearn.base import BaseEstimator
 
 type CatalogKey = tuple[int, int | None]
+
+
+@dataclass(frozen=True, slots=True)
+class ShortlistRequest:
+    """One request and its pre-exclusion shortlist depth."""
+
+    key: CatalogKey
+    user: int
+    anchor: int
+    offset: int
+    limit: int
 
 
 @dataclass(frozen=True)
@@ -34,6 +46,7 @@ class BaseRecommender(BaseEstimator, ABC):
     # Checker output stays in input order regardless of scoring order.
     chronological_requests: ClassVar[bool] = False
     catalog_order_requests: ClassVar[bool] = False
+    batch_shortlists: ClassVar[bool] = False
 
     @abstractmethod
     def fit(self, x: TrainingSnapshot, y: pl.Series | None = None) -> Self:
@@ -52,6 +65,28 @@ class BaseRecommender(BaseEstimator, ABC):
 
     def log_anchor_coverage(self, anchors: pl.Series) -> None:
         """Optionally report how many request anchors the fitted model can score."""
+
+    def prepare_requests(
+        self, history: pl.LazyFrame, _requests: pl.DataFrame, /
+    ) -> None:
+        """Prepare history for requests with canonical anchor catalog columns."""
+        self.prepare_history(history)
+
+    def shortlist_requests(
+        self,
+        _requests: Sequence[ShortlistRequest],
+        _pools: dict[CatalogKey, pl.DataFrame],
+        /,
+    ) -> list[list[int]]:
+        """Return one pre-exclusion shortlist per request, in input order.
+
+        Returns:
+            Shortlists ranked by score, breaking ties by ascending item ID.
+
+        Raises:
+            NotImplementedError: If the model has no batch shortlist implementation.
+        """
+        raise NotImplementedError
 
     def shortlist(  # ruff: ignore[unused-self]
         self,

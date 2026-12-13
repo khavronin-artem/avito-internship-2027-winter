@@ -1,0 +1,6 @@
+# @package _global_
+model_variant: personalized-covisitation
+model:
+  _target_: i2i_rec.personalized.PersonalizedRecommender
+  history_weight: 0.5
+  workers: 4
