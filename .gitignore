@@ -10,6 +10,11 @@ venv/
 # Environment
 .env
 
+# Local MLflow
+/mlflow.db
+/mlflow.db-*
+/mlruns/
+
 # Data
 data/**
 !data/**/

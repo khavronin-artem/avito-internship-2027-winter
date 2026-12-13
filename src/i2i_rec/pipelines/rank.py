@@ -15,6 +15,12 @@ from typing import cast
 import polars as pl
 
 MAX_RECOMMENDATIONS = 10
+_INVALID_SCORE_COUNT = "Expected one score per candidate"
+
+
+def excluded_items(anchor_item_id: int, already_messaged: set[int]) -> set[int]:
+    """Return the item IDs excluded from the request's catalog shard."""
+    return already_messaged | {anchor_item_id}
 
 
 def build_pool(
@@ -38,12 +44,12 @@ def build_pool(
         return items.clear()
     microcat = cast(int, anchor["microcat_id"][0])
     region = cast(int | None, anchor["region_id"][0])
-    item = pl.col("item_id")
     return items.filter(
         pl.col("microcat_id") == microcat,
         pl.col("region_id").eq_missing(region),
-        item != anchor_item_id,
-        ~item.is_in(list(already_messaged)),
+        ~pl.col("item_id").is_in(
+            list(excluded_items(anchor_item_id, already_messaged))
+        ),
     )
 
 
@@ -62,7 +68,7 @@ def rank_items(pool: pl.DataFrame, scores: pl.Series, k: int) -> list[int]:
         ValueError: If the score count differs from the candidate count.
     """
     if len(scores) != pool.height:
-        raise ValueError("Expected one score per candidate")
+        raise ValueError(_INVALID_SCORE_COUNT)
     return (
         pool.with_columns(score=scores)
         .sort("score", "item_id", descending=[True, False], nulls_last=True)

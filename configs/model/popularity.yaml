@@ -1,0 +1,2 @@
+_target_: i2i_rec.popularity.PopularityRecommender
+lookback_days: 7

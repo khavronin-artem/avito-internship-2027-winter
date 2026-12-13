@@ -11,6 +11,7 @@ model:
   _target_: ???
 
 answers_dir: null
+validation_run_id: null
 
 hydra:
   job:

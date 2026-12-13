@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean
@@ -12,10 +12,16 @@ from typing import cast
 import polars as pl
 from sklearn.base import clone
 
-from i2i_rec.models import BaseRecommender, PredictionBatch, TrainingSnapshot
+from i2i_rec.models import (
+    BaseRecommender,
+    CatalogKey,
+    PredictionBatch,
+    TrainingSnapshot,
+)
 from i2i_rec.pipelines.rank import (
     MAX_RECOMMENDATIONS,
     build_pool,
+    excluded_items,
     rank_items,
     write_answer,
 )
@@ -28,7 +34,6 @@ from i2i_rec.validation.split import (
     contacts_by_user,
 )
 
-type CatalogKey = tuple[int, int | None]
 type Request = tuple[int, int, int, int | None, int | None]
 
 _INVALID_REQUESTS = (
@@ -71,10 +76,19 @@ class _Ranker:
             Up to ``k`` eligible item IDs in ranked order.
         """
         user, anchor, offset, microcat, region = request
-        shard = self.pools.get((microcat, region)) if microcat is not None else None
+        if microcat is None:
+            return []
+        key = (microcat, region)
+        shard = self.pools.get(key)
         if shard is None:
             return []
-        pool = build_pool(anchor, shard, self.contacts.get(user, set()))
+        contacted = self.contacts.get(user, set())
+        excluded = excluded_items(anchor, contacted)
+        # At most len(excluded) higher-ranked items can be removed.
+        shortlist = self.model.shortlist(key, shard, offset, k + len(excluded))
+        if shortlist is not None:
+            return [item for item in shortlist if item not in excluded][:k]
+        pool = build_pool(anchor, shard, contacted)
         if pool.is_empty():
             return []
         candidates = pool.with_columns(
@@ -86,6 +100,27 @@ class _Ranker:
             PredictionBatch(candidates, self.history.filter(pl.col("ts") < offset))
         )
         return rank_items(pool, scores, k)
+
+    def submission_rankings(self, requests: pl.DataFrame) -> Iterator[list[int]]:
+        """Rank in the model's preferred order.
+
+        Yields:
+            Item IDs for each request in checker row order.
+        """
+        if not self.model.chronological_requests:
+            for row in requests.iter_rows():
+                yield self.rank(cast("Request", row), MAX_RECOMMENDATIONS)
+            return
+        rankings: list[list[int]] = [[] for _ in range(requests.height)]
+        ordered = cast(
+            "Iterator[tuple[int, int, int, int, int | None, int | None]]",
+            requests.with_row_index().sort("anchor_view_offset_us").iter_rows(),
+        )
+        for index, user, anchor, offset, microcat, region in ordered:
+            rankings[index] = self.rank(
+                (user, anchor, offset, microcat, region), MAX_RECOMMENDATIONS
+            )
+        yield from rankings
 
 
 def _pools(items: pl.DataFrame) -> dict[CatalogKey, pl.DataFrame]:
@@ -114,10 +149,14 @@ def run_validation(
         raise ValueError(_INVALID_DEPTH)
     items = split.items.collect()
     _ = model.fit(TrainingSnapshot(split.train, items))
+    model.prepare_history(split.history)
     ranker = _Ranker(model, _pools(items), split.already_messaged, split.history)
     ndcg_total = recall_total = 0.0
     n_scored = 0
-    for row in split.requests.iter_rows():
+    requests = split.requests
+    if model.chronological_requests:
+        requests = requests.sort("anchor_view_offset_us")
+    for row in requests.iter_rows():
         request = cast("Request", row)
         user, anchor, _, microcat, region = request
         if microcat is None:
@@ -138,7 +177,8 @@ def run_validation(
     )
 
 
-def run_validation_multi(
+# Keep both window overrides explicit and keyword-only for callers.
+def run_validation_multi(  # ruff: ignore[too-many-parameters]
     model: BaseRecommender,
     interactions: pl.LazyFrame,
     items: pl.LazyFrame,
@@ -236,6 +276,7 @@ def write_answers(
     _ = model.fit(
         TrainingSnapshot(history.filter(pl.col("ts") < -TRAIN_GAP_US), catalog)
     )
+    model.prepare_history(history)
     ranker = _Ranker(model, _pools(catalog), contacts, history)
     output_dir.mkdir(parents=True, exist_ok=True)
     answer = output_dir / "answer.csv"
@@ -243,10 +284,7 @@ def write_answers(
     with TemporaryDirectory(dir=output_dir) as staging:
         for path, frame in zip((answer, answer_extra), request_sets, strict=True):
             request_ids = cast("list[str]", frame["request_id"].to_list())
-            rankings = (
-                ranker.rank(cast("Request", row), MAX_RECOMMENDATIONS)
-                for row in frame.drop("request_id").iter_rows()
-            )
+            rankings = ranker.submission_rankings(frame.drop("request_id"))
             write_answer(request_ids, rankings, Path(staging) / path.name)
         for path in (answer, answer_extra):
             _ = (Path(staging) / path.name).replace(path)

@@ -2,8 +2,8 @@
 
 ## Окружение
 
-Python 3.14, менеджер uv. Зависимости — `pyproject.toml` (`polars`, `hydra-core`,
-`omegaconf`); dev-группа — `pytest`, `ruff`, `pyrefly`.
+Python 3.14, менеджер uv. Зависимости и инструменты разработки перечислены
+в [`pyproject.toml`](../pyproject.toml).
 
 ```sh
 uv sync
@@ -19,49 +19,63 @@ uv sync
 | Типы | `uv run pyrefly check` | Нет ошибок типов |
 | Сборка данных | `uv run python -m i2i_rec.pipelines.build_data` | Созданы `data/interim/interactions.parquet` и `data/interim/items.parquet` |
 
+## Признак популярности
+
+После сборки канонических данных выполните:
+
+```sh
+uv run python -m i2i_rec.pipelines.build_popularity
+```
+
+Команда создаёт `data/processed/interaction_popularity.parquet`: одна строка на
+взаимодействие, ключ `(user_id, item_id, event_type, ts)`, признак `popularity_7d`
+типа `Int64`. Это число `first_text_message` для айтема в `[ts − 7 суток, ts)`.
+События в момент `ts` не учитываются, а при отсутствии сообщений в доступной
+истории значение равно нулю. Порядок строк может отличаться от `interactions.parquet`:
+соединяйте таблицы по ключу. После пересборки `interactions` пересоберите признак.
+
+Для пар «запрос × кандидат» используйте
+[`build_popularity_index` и `add_popularity`](../src/i2i_rec/popularity_features.py):
+постройте индекс по канонической истории и передайте `item_id` кандидата и
+`as_of_col="anchor_view_offset_us", lookback_days=7`. Операция подходит для
+валидации и сабмита, в том числе когда у кандидата нет события в момент запроса.
+Результат отсортирован по айтему и времени: присоединяйте его по ключу пары
+«запрос × кандидат» или восстановите входной порядок перед возвратом оценок из
+`predict`. T-001 использует тот же индекс, а при выдаче top-k обновляет счётчики
+по мере сдвига окна. Файл с признаками для взаимодействий для этого не нужен.
+
 ## Валидация и выгрузка
 
-После сборки данных передайте класс модели через `model._target_`. Hydra собирает
-настройки из [`configs/run.yaml`](../configs/run.yaml) и проверяет настройки данных
-и валидации по [типизированным схемам](../src/i2i_rec/config.py). Модель наследует
-[`BaseRecommender`](../src/i2i_rec/models.py); для каждой отсечки обучается отдельный клон.
+После сборки данных запустите команды из корня репозитория. `model=popularity`
+выбирает [базовую модель](../configs/model/popularity.yaml); `model.lookback_days`
+переопределяет длину окна. Другой класс можно передать через `model._target_`.
+Для каждой отсечки валидации обучается отдельный клон модели.
 
 ```sh
-uv run i2i-rec model._target_=my_module.MyScorer 'validation.days=[3,7,14]'
+validation_id=$(uv run i2i-rec model=popularity)
 answers_dir=$(mktemp -d)
-uv run i2i-rec model._target_=my_module.MyScorer "answers_dir=$answers_dir"
+submission_id=$(uv run i2i-rec model=popularity "answers_dir=$answers_dir" "validation_run_id=$validation_id")
 ```
 
-Первая команда переопределяет отсечки только для этого запуска (`3` означает `T=-3d`)
-и печатает метрики по каждой отсечке и среднее. Значения по умолчанию заданы в
-[`configs/validation.yaml`](../configs/validation.yaml). Запросы без допустимых релевантных
-айтемов пропускаются; отсечки без оценённых запросов исключаются из среднего
-и получают `null` в отчёте. Вторая команда
-пишет `answer.csv` и `answer_extra.csv` во временную папку `$answers_dir`.
-`data/processed` используется для подготовленных данных и признаков.
-Хранение файлов сабмита и сведений о модели в MLflow запланировано в [T-001](../tasks/T-001.md).
-
-### Smoke-проверка на полных данных
-
-После сборки данных запустите проверку ниже. Она печатает метрики для всех отсечек
-из конфига. Проверьте, что `n_scored` больше нуля для каждой отсечки. Модель
-ранжирует по ID объявления; её метрики не измеряют качество рекомендаций.
+Каждая команда печатает ID своего запуска MLflow. По умолчанию MLflow хранит
+метрики в `mlflow.db`, артефакты — в `mlruns/`. Если задан `MLFLOW_TRACKING_URI`,
+используйте то же значение при просмотре и скачивании.
 
 ```sh
-POLARS_MAX_THREADS=4 uv run --no-sync python -u - model._target_=__main__.SmokeScorer <<'PY'
-import polars as pl
-
-from i2i_rec.models import BaseRecommender
-from i2i_rec.pipelines.validate import main
-
-class SmokeScorer(BaseRecommender):
-    def fit(self, x, y=None):
-        print("snapshot rows:", x.interactions.select(pl.len()).collect().item())
-        return self
-
-    def predict(self, x):
-        return x.candidates["item_id"]
-
-main()
-PY
+uv run mlflow runs describe --run-id "$validation_id"
+download_dir=$(mktemp -d)
+uv run mlflow artifacts download --run-id "$submission_id" --artifact-path answer.csv --dst-path "$download_dir"
+uv run mlflow artifacts download --run-id "$submission_id" --artifact-path answer_extra.csv --dst-path "$download_dir"
 ```
+
+В `data.metrics` ключи `ndcg_at_10` и `recall_at_100` содержат средние по отсечкам.
+Ключи с префиксом `cutoff_<смещение в микросекундах>/` содержат метрики и число
+оценённых (`n_scored`) и пропущенных (`n_skipped`) запросов по отсечке. Отсечки
+без оценённых запросов не участвуют в среднем; неопределённые метрики не записываются.
+Отсечки заданы в [`configs/validation.yaml`](../configs/validation.yaml);
+например, `validation.days=[3,7,14]` переопределяет их для одного запуска.
+
+Выгрузка при `T=0` сохраняет оба CSV в `$answers_dir` и в одном запуске MLflow.
+Там же доступны `config.yaml` с разрешённой конфигурацией и `inputs.json` с путями
+и SHA-256 входных Parquet-файлов. Класс модели и Git-ревизия записаны в тегах;
+`validation_run_id` можно опустить, если отдельной валидации не было.

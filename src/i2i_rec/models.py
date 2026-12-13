@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Self
+from typing import ClassVar, Self
 
 import polars as pl
 from sklearn.base import BaseEstimator
+
+type CatalogKey = tuple[int, int | None]
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,8 @@ class PredictionBatch:
 class BaseRecommender(BaseEstimator, ABC):
     """Use sklearn's estimator lifecycle with point-in-time Polars inputs."""
 
+    chronological_requests: ClassVar[bool] = False  # Keep output in input order.
+
     @abstractmethod
     def fit(self, x: TrainingSnapshot, y: pl.Series | None = None) -> Self:
         """Replace learned state from the given snapshot.
@@ -36,6 +40,29 @@ class BaseRecommender(BaseEstimator, ABC):
         Returns:
             This fitted estimator.
         """
+
+    def prepare_history(self, history: pl.LazyFrame) -> None:
+        """Optionally index history after fit for use across requests.
+
+        The index can include events after individual anchors. A model using it
+        must still enforce the strict anchor boundary when scoring.
+        """
+
+    def shortlist(  # ruff: ignore[unused-self]
+        self,
+        _key: CatalogKey,
+        _shard: pl.DataFrame,
+        _anchor_us: int,
+        _limit: int,
+        /,
+    ) -> list[int] | None:
+        """Optionally return the exact top items in a canonical catalog shard.
+
+        Returns:
+            Item IDs before exclusions in score order with ties broken by
+            ascending ID, or None to score the filtered pool with predict.
+        """
+        return None
 
     @abstractmethod
     def predict(self, x: PredictionBatch) -> pl.Series:

@@ -182,6 +182,7 @@ def test_load_config() -> None:
     assert OmegaConf.to_container(cfg) == {
         "model": {"_target_": "???"},
         "answers_dir": None,
+        "validation_run_id": None,
         "validation": {"days": [7, 14, 21], "request_hours": 6, "label_hours": 24},
         "data": {
             "raw": {

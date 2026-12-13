@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import json
 import math
+from hashlib import sha256
 from pathlib import Path
 from typing import Self, cast, override
 
+import mlflow
 import polars as pl
 import pytest
 from hydra import compose, initialize_config_dir
+from mlflow import MlflowClient
+from omegaconf import OmegaConf
 
 from i2i_rec.data.clean import clean_interactions, clean_items
 from i2i_rec.data.io import PROJECT_ROOT
 from i2i_rec.models import BaseRecommender, PredictionBatch, TrainingSnapshot
 from i2i_rec.pipelines.rank import build_pool, rank_items, write_answer
 from i2i_rec.pipelines.validate import main as validate
+from i2i_rec.popularity import PopularityRecommender
 from i2i_rec.validation.harness import (
     run_validation,
     run_validation_multi,
@@ -357,34 +362,117 @@ def test_rolling_validation_requires_cutoffs() -> None:
     assert model.snapshot_size_ is None
 
 
-def test_validation_uses_hydra_overrides(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_popularity_window() -> None:
+    """Count only in-window first messages, independent of candidate order."""
+    history = pl.DataFrame(
+        {
+            "item_id": [11, 11, 11, 12, 12, 12],
+            "ts": [-DAY_US - 1, -DAY_US, 0, 0, 0, -1],
+            "event_type": ["first_text_message"] * 5 + ["view"],
+        }
+    ).lazy()
+    items = pl.DataFrame({"item_id": [12, 13, 11]})
+    model = PopularityRecommender(lookback_days=1).fit(
+        TrainingSnapshot(history.limit(0), items)
+    )
+    model.prepare_history(history)
+    for anchor, expected, ranking in (
+        (-1, [0, 0, 2], [11, 12, 13]),
+        (0, [0, 0, 1], [11, 12, 13]),
+        (1, [2, 0, 1], [12, 11, 13]),
+        (DAY_US, [2, 0, 1], [12, 11, 13]),
+        (DAY_US + 1, [0, 0, 0], [11, 12, 13]),
+        (1, [2, 0, 1], [12, 11, 13]),
+    ):
+        scores = model.predict(
+            PredictionBatch(
+                items.with_columns(anchor_view_offset_us=pl.lit(anchor)),
+                history.filter(pl.col("ts") < anchor),
+            )
+        )
+        assert scores.to_list() == expected
+        assert rank_items(items, scores, 3) == ranking
+        assert model.shortlist((1, 5), items, anchor, 3) == ranking
+        assert model.shortlist((1, 5), items, anchor, 1) == ranking[:1]
+
+
+def test_cli_tracks_validation_and_submission(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Use a composed model, input paths and cutoff list in an actual run."""
+    """Record validation overrides and both checker files in separate runs."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'test.db'}")
     items, interactions = _e2e_inputs()
     items_path = tmp_path / "items.parquet"
     interactions_path = tmp_path / "interactions.parquet"
     items.sink_parquet(items_path)
     interactions.sink_parquet(interactions_path)
+    requests_path = tmp_path / "requests.parquet"
+    pl.DataFrame(
+        {
+            "request_id": ["r_later", "r_earlier"],
+            "user_id": pl.Series([1, 2], dtype=pl.Int32),
+            "anchor_item_id": pl.Series([10, 10], dtype=pl.Int32),
+            "anchor_view_offset_us": [-H, -2 * H],
+        }
+    ).write_parquet(requests_path)
 
     with initialize_config_dir(config_dir=str(PROJECT_ROOT / "configs")):
         cfg = compose(
             config_name="run",
             overrides=[
-                f"model._target_={__name__}._DescendingIdScorer",
+                "model=popularity",
+                "model.lookback_days=2",
                 f"data.interim.items={items_path}",
                 f"data.interim.interactions={interactions_path}",
+                f"data.raw.requests={requests_path}",
+                f"data.raw.requests_extra={requests_path}",
                 "validation.days=[1,2]",
             ],
         )
     validate(cfg)
+    validation_id = capsys.readouterr().out.strip()
+    client = MlflowClient()
+    metrics = client.get_run(validation_id).data.metrics
+    assert metrics == {
+        "ndcg_at_10": 1.0,
+        "recall_at_100": 1.0,
+        f"cutoff_{-DAY_US}/ndcg_at_10": 1.0,
+        f"cutoff_{-DAY_US}/recall_at_100": 1.0,
+        f"cutoff_{-DAY_US}/n_scored": 1.0,
+        f"cutoff_{-DAY_US}/n_skipped": 1.0,
+        f"cutoff_{-2 * DAY_US}/n_scored": 0.0,
+        f"cutoff_{-2 * DAY_US}/n_skipped": 0.0,
+    }
 
-    output = cast(
-        "dict[str, dict[str, dict[str, int]]]", json.loads(capsys.readouterr().out)
+    OmegaConf.update(cfg, "answers_dir", str(tmp_path / "answers"))
+    OmegaConf.update(cfg, "validation_run_id", validation_id)
+    validate(cfg)
+    submission_id = capsys.readouterr().out.strip()
+    assert submission_id != validation_id
+    tags = client.get_run(submission_id).data.tags
+    assert tags["validation_run_id"] == validation_id
+    assert tags["model_class"] == "i2i_rec.popularity.PopularityRecommender"
+    assert len(tags["mlflow.source.git.commit"]) == 40
+    for name in ("answer.csv", "answer_extra.csv"):
+        artifact = mlflow.artifacts.download_artifacts(
+            run_id=submission_id, artifact_path=name
+        )
+        assert (
+            Path(artifact).read_text(encoding="utf-8")
+            == "request_id,item_ids\nr_later,12\nr_earlier,11 12\n"
+        )
+    config = mlflow.artifacts.download_artifacts(
+        run_id=submission_id, artifact_path="config.yaml"
     )
-    folds = output["per_cutoff"]
-    assert list(folds) == [str(-DAY_US), str(-2 * DAY_US)]
-    assert folds[str(-DAY_US)]["n_scored"] == 1
+    assert "lookback_days: 2" in Path(config).read_text(encoding="utf-8")
+    inputs = mlflow.artifacts.download_artifacts(
+        run_id=submission_id, artifact_path="inputs.json"
+    )
+    assert json.loads(Path(inputs).read_text(encoding="utf-8"))["requests"] == {
+        "path": str(requests_path),
+        "sha256": sha256(requests_path.read_bytes()).hexdigest(),
+    }
 
 
 def test_write_answers(tmp_path: Path) -> None:
