@@ -19,6 +19,16 @@ validation_run_id: null
 hydra:
   job:
     chdir: false
+  job_logging:
+    handlers:
+      stderr:
+        class: logging.StreamHandler
+        stream: ext://sys.stderr
+    loggers:
+      i2i_rec:
+        level: INFO
+        handlers: [stderr]
+        propagate: false
   run:
     dir: .
   output_subdir: null

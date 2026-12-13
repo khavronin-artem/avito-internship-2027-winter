@@ -50,6 +50,9 @@ class BaseRecommender(BaseEstimator, ABC):
         must still enforce the strict anchor boundary when scoring.
         """
 
+    def log_anchor_coverage(self, anchors: pl.Series) -> None:
+        """Optionally report how many request anchors the fitted model can score."""
+
     def shortlist(  # ruff: ignore[unused-self]
         self,
         _key: CatalogKey,

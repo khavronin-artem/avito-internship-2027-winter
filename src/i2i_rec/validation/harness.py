@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from logging import getLogger
 from pathlib import Path
 from statistics import mean
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from typing import cast
 
 import polars as pl
@@ -41,6 +43,7 @@ _INVALID_REQUESTS = (
 )
 _INVALID_DEPTH = "Metric ranking depths must be positive"
 _EMPTY_CUTOFFS = "Rolling validation requires at least one cutoff"
+_LOG = getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -159,14 +162,13 @@ def run_validation(
         raise ValueError(_INVALID_DEPTH)
     items = split.items.collect()
     _ = model.fit(TrainingSnapshot(split.train, items))
+    model.log_anchor_coverage(split.requests["anchor_item_id"])
     model.prepare_history(split.history)
     ranker = _Ranker(model, _pools(items), split.already_messaged, split.history)
     ndcg_total = recall_total = 0.0
     n_scored = 0
-    requests = split.requests
-    order = _request_order(model)
-    if len(order) > 0:
-        requests = requests.sort(order)
+    requests = split.requests.sort(_request_order(model))
+    started = perf_counter()
     for row in requests.iter_rows():
         request = cast("Request", row)
         user, anchor, _, microcat, region = request
@@ -180,6 +182,9 @@ def run_validation(
         recall_total += recall_at_k(ranked, relevant, recall_k)
         n_scored += 1
 
+    _LOG.info(
+        "Ranked and evaluated %d requests in %.1f s", n_scored, perf_counter() - started
+    )
     return ValidationResult(
         ndcg_total / n_scored if n_scored > 0 else None,
         recall_total / n_scored if n_scored > 0 else None,
@@ -295,9 +300,14 @@ def write_answers(
     answers = tuple(output_dir / name for name in filenames)
     with TemporaryDirectory(dir=output_dir) as staging:
         for path, frame in zip(answers, request_sets, strict=True):
+            model.log_anchor_coverage(frame["anchor_item_id"])
             request_ids = cast("list[str]", frame["request_id"].to_list())
             rankings = ranker.submission_rankings(frame.drop("request_id"))
+            started = perf_counter()
             write_answer(request_ids, rankings, Path(staging) / path.name)
+            _LOG.info(
+                "Ranked and wrote %s in %.1f s", path.name, perf_counter() - started
+            )
         for path in answers:
             _ = (Path(staging) / path.name).replace(path)
     return answers

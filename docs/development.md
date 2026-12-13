@@ -64,6 +64,13 @@ uv run python -m i2i_rec.pipelines.build_popularity
 запуска можно переопределить `model.factors`, `model.iterations`,
 `model.regularization` и `model.num_threads`.
 
+`model=item2vec` выбирает [skip-gram](../configs/model/item2vec.yaml).
+Для полного прогона используйте `scripts/cloud run model=item2vec`: модель
+читает корпус с диска в несколько потоков (`model.workers`). В журнале
+видны покрытие anchor эмбеддингами и время сборки корпуса, обучения и выдачи.
+При локальном запуске укажите дисковый каталог через `TMPDIR`. Выгрузка
+использует те же аргументы, что пример ниже.
+
 ```sh
 validation_id=$(uv run i2i-rec model=popularity)
 answers_dir=$(mktemp -d)
