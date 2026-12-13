@@ -69,6 +69,27 @@ def _log_validation(result: RollingResult) -> None:
     )
 
 
+def _run_name(
+    cfg: DictConfig, model: BaseRecommender, validation: ValidationConfig | None
+) -> str:
+    """Build the MLflow display name.
+
+    Returns:
+        The model variant, stage, cutoffs and optional repeat label.
+    """
+    variant: object = cfg.get("model_variant")
+    label: object = cfg.get("run_label")
+    model_name = (
+        variant if isinstance(variant, str) and bool(variant) else type(model).__name__
+    )
+    if validation is None:
+        name = f"{model_name} / export / T0"
+    else:
+        days = "-".join(str(day) for day in dict.fromkeys(validation.days))
+        name = f"{model_name} / val / d{days}"
+    return f"{name} / {label}" if label is not None else name
+
+
 @hydra.main(config_path=str(PROJECT_ROOT / "configs"), config_name="run")
 def main(cfg: DictConfig) -> None:
     """Run rolling validation or export checker answers from a composed config.
@@ -108,12 +129,14 @@ def main(cfg: DictConfig) -> None:
         )
         if validation_run_id is not None:
             tags["validation_run_id"] = validation_run_id
-    with mlflow.start_run(
-        run_name="validation" if output_dir is None else "submission", tags=tags
-    ) as run:
+    validation = (
+        read_section(cfg, "validation", ValidationConfig)
+        if output_dir is None
+        else None
+    )
+    with mlflow.start_run(run_name=_run_name(cfg, model, validation), tags=tags) as run:
         _log_provenance(cfg, paths)
-        if output_dir is None:
-            validation = read_section(cfg, "validation", ValidationConfig)
+        if validation is not None:
             result = run_validation_multi(
                 model,
                 interactions,
@@ -123,7 +146,7 @@ def main(cfg: DictConfig) -> None:
                 label_window_us=validation.label_hours * HOUR_US,
             )
             _log_validation(result)
-        else:
+        elif output_dir is not None:
             answers = write_answers(
                 model,
                 interactions,

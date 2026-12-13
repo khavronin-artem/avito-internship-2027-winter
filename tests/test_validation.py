@@ -396,10 +396,32 @@ def test_popularity_window() -> None:
         assert model.shortlist((1, 5), items, anchor, 1) == ranking[:1]
 
 
+@pytest.mark.parametrize(
+    ("model_config", "expected_model"),
+    [
+        (
+            (["model=popularity", "model.lookback_days=2"], "popularity-2d"),
+            {
+                "_target_": "i2i_rec.popularity.PopularityRecommender",
+                "lookback_days": 2,
+            },
+        ),
+        (
+            (["model=itemknn"], "itemknn-cosine"),
+            {"_target_": "i2i_rec.itemknn.ItemKNNRecommender"},
+        ),
+    ],
+    ids=["popularity", "itemknn"],
+)
 def test_cli_tracks_validation_and_submission(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    model_config: tuple[list[str], str],
+    expected_model: dict[str, str | int],
 ) -> None:
     """Record validation overrides and both checker files in separate runs."""
+    model_overrides, variant = model_config
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'test.db'}")
     items, interactions = _e2e_inputs()
@@ -421,8 +443,7 @@ def test_cli_tracks_validation_and_submission(
         cfg = compose(
             config_name="run",
             overrides=[
-                "model=popularity",
-                "model.lookback_days=2",
+                *model_overrides,
                 f"data.interim.items={items_path}",
                 f"data.interim.interactions={interactions_path}",
                 f"data.raw.requests={requests_path}",
@@ -433,8 +454,9 @@ def test_cli_tracks_validation_and_submission(
     validate(cfg)
     validation_id = capsys.readouterr().out.strip()
     client = MlflowClient()
-    metrics = client.get_run(validation_id).data.metrics
-    assert metrics == {
+    run = client.get_run(validation_id)
+    assert run.data.tags["mlflow.runName"] == f"{variant} / val / d1-2"
+    assert run.data.metrics == {
         "ndcg_at_10": 1.0,
         "recall_at_100": 1.0,
         f"cutoff_{-DAY_US}/ndcg_at_10": 1.0,
@@ -447,13 +469,15 @@ def test_cli_tracks_validation_and_submission(
 
     OmegaConf.update(cfg, "answers_dir", str(tmp_path / "answers"))
     OmegaConf.update(cfg, "validation_run_id", validation_id)
+    OmegaConf.update(cfg, "run_label", "retry")
     validate(cfg)
     submission_id = capsys.readouterr().out.strip()
     assert submission_id != validation_id
-    tags = client.get_run(submission_id).data.tags
-    assert tags["validation_run_id"] == validation_id
-    assert tags["model_class"] == "i2i_rec.popularity.PopularityRecommender"
-    assert len(tags["mlflow.source.git.commit"]) == 40
+    run = client.get_run(submission_id)
+    assert run.data.tags["mlflow.runName"] == f"{variant} / export / T0 / retry"
+    assert run.data.tags["validation_run_id"] == validation_id
+    assert run.data.tags["model_class"] == expected_model["_target_"]
+    assert len(run.data.tags["mlflow.source.git.commit"]) == 40
     for name in ("answer.csv", "answer_extra.csv"):
         artifact = mlflow.artifacts.download_artifacts(
             run_id=submission_id, artifact_path=name
@@ -465,7 +489,7 @@ def test_cli_tracks_validation_and_submission(
     config = mlflow.artifacts.download_artifacts(
         run_id=submission_id, artifact_path="config.yaml"
     )
-    assert "lookback_days: 2" in Path(config).read_text(encoding="utf-8")
+    assert OmegaConf.select(OmegaConf.load(config), "model") == expected_model
     inputs = mlflow.artifacts.download_artifacts(
         run_id=submission_id, artifact_path="inputs.json"
     )

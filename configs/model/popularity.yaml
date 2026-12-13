@@ -1,2 +1,5 @@
-_target_: i2i_rec.popularity.PopularityRecommender
-lookback_days: 7
+# @package _global_
+model_variant: popularity-${model.lookback_days}d
+model:
+  _target_: i2i_rec.popularity.PopularityRecommender
+  lookback_days: 7

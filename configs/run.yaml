@@ -10,6 +10,8 @@ defaults:
 model:
   _target_: ???
 
+model_variant: null
+run_label: null
 answers_dir: null
 validation_run_id: null
 

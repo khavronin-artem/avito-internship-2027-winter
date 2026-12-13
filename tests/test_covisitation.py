@@ -1,11 +1,13 @@
 """Check point-in-time co-visitation scores and shared checker ranking."""
 
+from math import sqrt
 from pathlib import Path
 
 import polars as pl
 import pytest
 
 from i2i_rec.covisitation import CovisitationRecommender
+from i2i_rec.itemknn import ItemKNNRecommender
 from i2i_rec.models import PredictionBatch, TrainingSnapshot
 from i2i_rec.pipelines.rank import rank_items
 from i2i_rec.popularity import PopularityRecommender
@@ -27,7 +29,10 @@ def inputs() -> tuple[pl.DataFrame, pl.LazyFrame]:
         (4, 11, -18, "first_text_message"),
         (5, 11, -18, "first_text_message"),
         (2, 12, -18, "first_text_message"),
-        (1, 14, -18, "view"),  # Related, but in another region.
+        (1, 14, -18, "view"),  # Exact match, but in another region.
+        (2, 14, -18, "view"),
+        (1, 16, -18, "view"),  # Exact match, but in another microcat.
+        (2, 16, -18, "view"),
         (21, 15, -18, "first_text_message"),
         (22, 15, -18, "first_text_message"),
         (8, 10, _ANCHOR_TS, "view"),
@@ -40,9 +45,9 @@ def inputs() -> tuple[pl.DataFrame, pl.LazyFrame]:
     ]
     items = pl.DataFrame(
         {
-            "item_id": pl.Series([14, 13, 11, 12, 10, 15], dtype=pl.Int32),
-            "microcat_id": [1] * 6,
-            "region_id": [1, None, None, None, None, None],
+            "item_id": pl.Series([14, 13, 11, 12, 10, 15, 16], dtype=pl.Int32),
+            "microcat_id": [1, 1, 1, 1, 1, 1, 2],
+            "region_id": [1, None, None, None, None, None, None],
         }
     )
     history = pl.DataFrame(
@@ -62,7 +67,7 @@ def test_jaccard(inputs: tuple[pl.DataFrame, pl.LazyFrame], *, prepared: bool) -
     model = CovisitationRecommender().fit(snapshot)
     if prepared:
         model.prepare_history(history)
-    shard = items.filter(pl.col("region_id").is_null())
+    shard = items.filter((pl.col("microcat_id") == 1) & pl.col("region_id").is_null())
     candidates = shard.filter(pl.col("item_id") != 10).with_columns(
         anchor_item_id=pl.lit(10)
     )
@@ -88,8 +93,39 @@ def test_jaccard(inputs: tuple[pl.DataFrame, pl.LazyFrame], *, prepared: bool) -
         assert shortlist == [10, 12]
 
 
+@pytest.mark.parametrize("prepared", [False, True])
+def test_itemknn(inputs: tuple[pl.DataFrame, pl.LazyFrame], *, prepared: bool) -> None:
+    """Check exact cosine, strict time boundaries, and group-local top-k."""
+    items, history = inputs
+    model = ItemKNNRecommender().fit(TrainingSnapshot(history.limit(0), items))
+    if prepared:
+        model.prepare_history(history)
+    shard = items.filter((pl.col("microcat_id") == 1) & pl.col("region_id").is_null())
+    candidates = shard.filter(pl.col("item_id") != 10).with_columns(
+        anchor_item_id=pl.lit(10)
+    )
+    for ts, scores in (
+        (_ANCHOR_TS + 2, [1 / sqrt(4), 3 / sqrt(24), 1 / sqrt(12), 0]),
+        (_ANCHOR_TS, [0, 1 / sqrt(8), 1 / sqrt(2), 0]),
+        (_ANCHOR_TS + 1, [0, 2 / sqrt(15), 1 / sqrt(6), 0]),
+    ):
+        batch = PredictionBatch(
+            candidates.with_columns(anchor_view_offset_us=pl.lit(ts)),
+            history.filter(pl.col("ts") < ts),
+        )
+        assert model.predict(batch).to_list() == pytest.approx(scores)
+    if prepared:
+        assert model.shortlist_for_anchor((1, None), shard, 10, _ANCHOR_TS, 2) == [
+            10,
+            12,
+        ]
+
+
+@pytest.mark.parametrize("model", [CovisitationRecommender, ItemKNNRecommender])
 def test_checker_exports(
-    inputs: tuple[pl.DataFrame, pl.LazyFrame], tmp_path: Path
+    inputs: tuple[pl.DataFrame, pl.LazyFrame],
+    tmp_path: Path,
+    model: type[CovisitationRecommender],
 ) -> None:
     """Share anchor/contact exclusions, zero backfill, and checker row order."""
     items, history = inputs
@@ -102,7 +138,7 @@ def test_checker_exports(
         }
     )
     main, extra = write_answers(
-        CovisitationRecommender(),
+        model(),
         history,
         items.lazy(),
         (requests.lazy(), requests.reverse().lazy()),

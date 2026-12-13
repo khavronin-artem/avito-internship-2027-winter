@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from heapq import nsmallest
 from itertools import islice
 from pathlib import Path
@@ -38,6 +38,8 @@ def _postings(pairs: pl.DataFrame, key: str, value: str) -> Postings:
 
 
 class _HistoryIndex:
+    """Sparse binary user × item matrix as time-ordered row and column postings."""
+
     def __init__(self, history: pl.LazyFrame) -> None:
         pairs = (
             history.group_by("user_id", "item_id")
@@ -48,8 +50,18 @@ class _HistoryIndex:
         self.by_item = _postings(pairs, "item_id", "user_id")
         self.by_user = _postings(pairs, "user_id", "item_id")
 
-    def scores(self, anchor: int, ts: int, eligible: set[int]) -> dict[int, float]:
-        """Return positive Jaccard scores among the eligible items."""
+    def scores(
+        self,
+        anchor: int,
+        ts: int,
+        eligible: set[int],
+        similarity: Callable[[int, int, int], float],
+    ) -> dict[int, float]:
+        """Score overlapping columns using only entries present before ``ts``.
+
+        Returns:
+            Similarity by eligible item ID for items with shared users.
+        """
         times, users = self.by_item.get(anchor, _EMPTY_POSTINGS)
         anchor_count = bisect_left(times, ts)
         shared: Counter[int] = Counter()
@@ -57,15 +69,16 @@ class _HistoryIndex:
             times, items = self.by_user[user]
             shared.update(items[: bisect_left(times, ts)])
         return {
-            item: count
-            / (anchor_count + bisect_left(self.by_item[item][0], ts) - count)
+            item: similarity(
+                count, anchor_count, bisect_left(self.by_item[item][0], ts)
+            )
             for item, count in shared.items()
             if item in eligible
         }
 
 
 class CovisitationRecommender(BaseRecommender):
-    """Score from distinct user sets strictly before the request anchor."""
+    """Score Jaccard over distinct user sets strictly before the request anchor."""
 
     catalog_order_requests: ClassVar[bool] = True
 
@@ -78,6 +91,10 @@ class CovisitationRecommender(BaseRecommender):
         self._key: CatalogKey | None = None
         self._ids: list[int] = []
         self._eligible: set[int] = set()
+
+    @staticmethod
+    def _similarity(shared: int, anchor_count: int, item_count: int) -> float:
+        return shared / (anchor_count + item_count - shared)
 
     @override
     def fit(self, x: TrainingSnapshot, y: pl.Series | None = None) -> Self:
@@ -128,7 +145,7 @@ class CovisitationRecommender(BaseRecommender):
 
     @override
     def predict(self, x: PredictionBatch) -> pl.Series:
-        """Return exact Jaccard scores in candidate row order."""
+        """Return exact similarity scores in candidate row order."""
         if x.candidates.is_empty():
             return pl.Series("score", [], dtype=pl.Float64)
         anchor = cast(int, x.candidates["anchor_item_id"][0])
@@ -138,7 +155,11 @@ class CovisitationRecommender(BaseRecommender):
             index = self._history_for(cast(int, x.candidates["microcat_id"][0]))
         else:
             index = _HistoryIndex(x.history)
-        scores = index.scores(anchor, ts, set(ids)) if index is not None else {}
+        scores = (
+            index.scores(anchor, ts, set(ids), self._similarity)
+            if index is not None
+            else {}
+        )
         return pl.Series("score", [scores.get(item, 0.0) for item in ids])
 
     @override
@@ -160,7 +181,7 @@ class CovisitationRecommender(BaseRecommender):
             self._key = key
         index = self._history_for(key[0])
         scores = (
-            index.scores(anchor_item_id, anchor_us, self._eligible)
+            index.scores(anchor_item_id, anchor_us, self._eligible, self._similarity)
             if index is not None
             else {}
         )

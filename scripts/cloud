@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: scripts/cloud up | sync-data | import-mlflow | run [Hydra overrides...]
+       scripts/cloud logs JOB_ID | ui | down
+Set I2I_CLOUD_CONFIG to override infra/yandex/.env.
+EOF
+}
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+action=${1:-help}
+case "$action" in
+    help|-h|--help) usage; exit ;;
+    up|sync-data|import-mlflow|run|logs|ui|down) shift ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+config=${I2I_CLOUD_CONFIG:-}
+if [[ -n "$config" ]]; then config=$(realpath "$config"); fi
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+root=$(pwd -P)
+infra=$root/infra/yandex
+config=${config:-$infra/.env}
+[[ -f "$config" ]] || die "Copy infra/yandex/vm.env.example to $config and fill it in."
+source "$config"
+: "${YC_PROFILE:?}" "${YC_FOLDER_ID:?}" "${SSH_KEY:?}" "${VM_NAME:?}"
+[[ -f "$SSH_KEY" ]] || die "SSH key missing: $SSH_KEY"
+
+instance=(yc --profile "$YC_PROFILE" --folder-id "$YC_FOLDER_ID" compute instance)
+remote_root=/srv/i2i
+lock=$remote_root/.lock
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+connect() {
+    info=$("${instance[@]}" get "$VM_NAME" --format json)
+    [[ $(jq -r '.status' <<< "$info") == RUNNING ]] || die "Run scripts/cloud up first."
+    id=$(jq -er '.id' <<< "$info")
+    host=i2i@$(jq -er '.network_interfaces[0].primary_v4_address.one_to_one_nat.address' <<< "$info")
+    ssh_args=(-i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5
+        -o "HostKeyAlias=yc-$id" -o StrictHostKeyChecking=accept-new)
+}
+remote() { ssh "${ssh_args[@]}" "$host" "$@"; }
+transfer() {
+    PATH="$infra:$PATH" RSYNC_SSH_KEY="$SSH_KEY" RSYNC_HOST_KEY_ALIAS="yc-$id" \
+        rsync -a --partial-dir=.rsync-partial -e rsync-ssh "$@"
+}
+stage_code() {
+    git bundle create "$work/code.bundle" HEAD
+    revision=$(git bundle list-heads "$work/code.bundle" HEAD | cut -d ' ' -f 1)
+    {
+        printf 'set --'
+        if (( $# )); then printf ' %q' "$@"; fi
+        printf '\n'
+    } > "$work/args.sh"
+    job=$(remote "mktemp -d $remote_root/jobs/run.XXXXXXXX")
+    job_id=${job##*/}
+    transfer "$work/code.bundle" "$work/args.sh" "$infra/run-job.sh" "$host:$job/"
+}
+
+case "$action" in
+    up)
+        info=$("${instance[@]}" list --format json |
+            jq -c --arg name "$VM_NAME" '.[] | select(.name == $name)')
+        case $(jq -r '.status' <<< "$info") in
+            "")
+                : "${YC_ZONE:?}" "${YC_SUBNET_ID:?}" "${YC_SECURITY_GROUP_ID:?}"
+                : "${VM_CORES:?}" "${VM_MEMORY:?}" "${VM_DISK:?}"
+                ssh-keygen -lf "$SSH_KEY.pub" >/dev/null
+                read -r key_type key_body _ < "$SSH_KEY.pub"
+                cat "$infra/cloud-init.yaml" > "$work/user-data.yaml"
+                printf '      - %s %s\n' "$key_type" "$key_body" >> "$work/user-data.yaml"
+                "${instance[@]}" create --name "$VM_NAME" --zone "$YC_ZONE" \
+                    --platform standard-v3 --cores "$VM_CORES" --memory "$VM_MEMORY" \
+                    --core-fraction 100 \
+                    --create-boot-disk "image-folder-id=standard-images,image-family=ubuntu-2404-lts,type=network-ssd,size=$VM_DISK,auto-delete=yes" \
+                    --network-interface "subnet-id=$YC_SUBNET_ID,security-group-ids=$YC_SECURITY_GROUP_ID,ipv4-address=auto,nat-ip-version=ipv4" \
+                    --metadata-from-file "user-data=$work/user-data.yaml"
+                ;;
+            STOPPED) "${instance[@]}" start "$VM_NAME" ;;
+            RUNNING) ;;
+            *) die "VM is not ready; check: yc compute instance get $VM_NAME" ;;
+        esac
+        connect
+        for ((attempt = 0; attempt < 30; attempt++)); do
+            if remote true; then
+                remote 'sudo timeout 10m cloud-init status --wait'
+                exit
+            fi
+            sleep 3
+        done
+        die "SSH unavailable on $host; check the security group and cloud-init."
+        ;;
+    sync-data)
+        connect
+        files=(data/interim/interactions.parquet data/interim/items.parquet)
+        for file in "${files[@]}"; do [[ -f "$file" ]] || die "Missing $file"; done
+        for file in data/raw/requests.parquet data/raw/requests_extra.parquet; do
+            if [[ -f "$file" ]]; then files+=("$file"); fi
+        done
+        printf 'Checking Parquet checksums and syncing changed files to %s...\n' "$host" >&2
+        transfer --relative --checksum --delay-updates --info=progress2 \
+            --rsync-path="flock -n $lock rsync" \
+            "${files[@]}" "$host:$remote_root/repo/"
+        printf 'Data sync complete.\n'
+        ;;
+    import-mlflow)
+        connect
+        [[ -f mlflow.db && -d mlruns ]] || die "Expected mlflow.db and mlruns/ in the repository."
+        remote "test ! -e $remote_root/tracking" || die "Cloud MLflow already exists; import would overwrite it."
+        sqlite3 -bail -readonly mlflow.db ".backup \"$work/mlflow.db\""
+        old=${root//\'/\'\'}/mlruns
+        new=$remote_root/tracking/mlruns
+        sqlite3 -bail "$work/mlflow.db" <<SQL
+BEGIN;
+UPDATE experiments SET artifact_location = '$new' || substr(artifact_location, length('$old') + 1)
+WHERE artifact_location = '$old' OR instr(artifact_location, '$old/') = 1;
+UPDATE runs SET artifact_uri = '$new' || substr(artifact_uri, length('$old') + 1)
+WHERE artifact_uri = '$old' OR instr(artifact_uri, '$old/') = 1;
+UPDATE experiments SET artifact_location = 'file://$new' || substr(artifact_location, length('file://$old') + 1)
+WHERE artifact_location = 'file://$old' OR instr(artifact_location, 'file://$old/') = 1;
+UPDATE runs SET artifact_uri = 'file://$new' || substr(artifact_uri, length('file://$old') + 1)
+WHERE artifact_uri = 'file://$old' OR instr(artifact_uri, 'file://$old/') = 1;
+COMMIT;
+SQL
+        stage=$(remote "mktemp -d $remote_root/jobs/import.XXXXXXXX")
+        transfer "$work/mlflow.db" mlruns "$host:$stage/"
+        remote "flock -n $lock mv -nT $stage $remote_root/tracking && test ! -e $stage" ||
+            die "Import not installed; staged copy remains at $stage."
+        ;;
+    run)
+        connect
+        stage_code "$@"
+        remote "sudo systemd-run --unit=i2i-$job_id.service --uid=i2i /usr/bin/flock -n -E 75 $lock /bin/bash $job/run-job.sh $job"
+        printf 'Job: %s\nCommit: %s\nLogs: scripts/cloud logs %s\n' "$job_id" "$revision" "$job_id"
+        ;;
+    logs)
+        [[ ${1:-} =~ ^run\.[[:alnum:]]{8}$ ]] || die "Expected a job ID returned by scripts/cloud run."
+        connect
+        remote "sudo journalctl --no-pager -n all -f -u i2i-$1.service"
+        ;;
+    ui)
+        connect
+        remote "test -f $remote_root/tracking/mlflow.db" ||
+            die "Run an experiment or import the local MLflow database first."
+        if ! remote "test -x $remote_root/repo/.venv/bin/mlflow"; then
+            stage_code
+            remote "flock -n $lock /bin/bash $job/run-job.sh $job setup"
+        fi
+        printf 'MLflow: http://127.0.0.1:5000 (Ctrl+C to close)\n'
+        ssh "${ssh_args[@]}" -t -L 127.0.0.1:5000:127.0.0.1:5000 \
+            -o ExitOnForwardFailure=yes "$host" \
+            "cd $remote_root/repo && exec .venv/bin/mlflow server --host 127.0.0.1 --workers 1 --backend-store-uri sqlite:////srv/i2i/tracking/mlflow.db --default-artifact-root $remote_root/tracking/mlruns"
+        ;;
+    down)
+        connect
+        remote "flock -n $lock true" || die "A job or data sync is active; VM left running."
+        "${instance[@]}" stop "$VM_NAME"
+        ;;
+esac

@@ -1,1 +1,4 @@
-_target_: i2i_rec.covisitation.CovisitationRecommender
+# @package _global_
+model_variant: covisitation-jaccard
+model:
+  _target_: i2i_rec.covisitation.CovisitationRecommender

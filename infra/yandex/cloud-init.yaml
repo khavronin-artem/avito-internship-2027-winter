@@ -1,0 +1,19 @@
+#cloud-config
+ssh_pwauth: false
+package_update: true
+packages: [ca-certificates, curl, git, rsync, sqlite3, time]
+write_files:
+  - path: /etc/systemd/journald.conf.d/i2i.conf
+    content: |
+      [Journal]
+      Storage=persistent
+runcmd:
+  - install -d -o i2i -g i2i /srv/i2i /srv/i2i/jobs /srv/i2i/tmp /srv/i2i/repo /srv/i2i/repo/data /srv/i2i/repo/data/interim /srv/i2i/repo/data/raw
+  - ln -s ../tracking/mlruns /srv/i2i/repo/mlruns
+  - systemctl restart systemd-journald
+  - [runuser, -u, i2i, --, bash, -o, pipefail, -c, 'curl -fsSL https://astral.sh/uv/0.13.13/install.sh | sh']
+users:
+  - name: i2i
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
