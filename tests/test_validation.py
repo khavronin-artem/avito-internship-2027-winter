@@ -354,6 +354,24 @@ def test_rolling_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.recall == pytest.approx(1.0)
 
 
+def test_candidate_quality_uses_full_relevant_set() -> None:
+    """Oracle reranking cannot recover a relevant item beyond the shortlist."""
+    items, interactions = _e2e_inputs()
+    split = build_split(interactions, items, T)
+    split.labels[1, 1, 5].add(99)
+    result = run_validation(_DescendingIdScorer(), split, candidate_depths=[1, 2])
+
+    assert result.candidate_quality[1].recall == 0
+    assert result.candidate_quality[1].oracle_ndcg_at_10 == 0
+    assert result.candidate_quality[2].recall == pytest.approx(0.5)
+    assert result.candidate_quality[2].oracle_ndcg_at_10 == pytest.approx(
+        1 / (1 + 1 / math.log2(3))
+    )
+    assert result.ndcg == pytest.approx(
+        result.candidate_quality[2].oracle_ndcg_at_10 / math.log2(3)
+    )
+
+
 def test_rolling_validation_requires_cutoffs() -> None:
     """Reject an empty cutoff list before fitting a model."""
     model = _DescendingIdScorer()
@@ -468,6 +486,7 @@ def test_cli_tracks_validation_and_submission(
                 f"data.raw.requests={requests_path}",
                 f"data.raw.requests_extra={extra_path}",
                 "validation.days=[1,2]",
+                "validation.candidate_depths=[10,20]",
             ],
         )
     validate(cfg)
@@ -482,6 +501,10 @@ def test_cli_tracks_validation_and_submission(
         f"cutoff_{-DAY_US}/recall_at_100": 1.0,
         f"cutoff_{-DAY_US}/n_scored": 1.0,
         f"cutoff_{-DAY_US}/n_skipped": 1.0,
+        f"cutoff_{-DAY_US}/candidate_recall_at_10": 1.0,
+        f"cutoff_{-DAY_US}/candidate_recall_at_20": 1.0,
+        f"cutoff_{-DAY_US}/oracle_ndcg_at_10_from_10": 1.0,
+        f"cutoff_{-DAY_US}/oracle_ndcg_at_10_from_20": 1.0,
         f"cutoff_{-2 * DAY_US}/n_scored": 0.0,
         f"cutoff_{-2 * DAY_US}/n_skipped": 0.0,
     }

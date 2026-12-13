@@ -13,6 +13,8 @@ model:
 model_variant: null
 run_label: null
 answers_dir: null
+ranking_dir: null
+ranking_submission: false
 include_extra: false
 validation_run_id: null
 

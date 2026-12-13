@@ -4,3 +4,4 @@
 days: [7, 14, 21]
 request_hours: 6
 label_hours: 24
+candidate_depths: []

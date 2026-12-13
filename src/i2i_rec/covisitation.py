@@ -72,19 +72,26 @@ class _HistoryIndex:
         Returns:
             Similarity by eligible item ID for items with shared users.
         """
+        anchor_count, shared = self.shared_counts(anchor, ts)
+        return {
+            item: similarity(count, anchor_count, self.item_count(item, ts))
+            for item, count in shared.items()
+            if item in eligible
+        }
+
+    def shared_counts(self, anchor: int, ts: int) -> tuple[int, Counter[int]]:
+        """Return pre-anchor user counts for the anchor and its overlaps."""
         times, users = self.by_item.get(anchor, _EMPTY_POSTINGS)
         anchor_count = bisect_left(times, ts)
         shared: Counter[int] = Counter()
         for user in users[:anchor_count]:
             times, items = self.by_user[user]
             shared.update(items[: bisect_left(times, ts)])
-        return {
-            item: similarity(
-                count, anchor_count, bisect_left(self.by_item[item][0], ts)
-            )
-            for item, count in shared.items()
-            if item in eligible
-        }
+        return anchor_count, shared
+
+    def item_count(self, item: int, ts: int) -> int:
+        """Return the number of users who interacted with an item before ``ts``."""
+        return bisect_left(self.by_item.get(item, _EMPTY_POSTINGS)[0], ts)
 
 
 class CovisitationRecommender(BaseRecommender):

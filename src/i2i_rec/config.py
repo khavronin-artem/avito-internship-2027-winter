@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from hydra.core.config_store import ConfigStore
 from omegaconf import DictConfig, OmegaConf
@@ -37,11 +37,12 @@ class DataConfig:
 
 @dataclass
 class ValidationConfig:
-    """Cutoffs in days before collection and window lengths in hours."""
+    """Cutoffs in days, window lengths in hours, and optional shortlist depths."""
 
     days: list[int]
     request_hours: int
     label_hours: int
+    candidate_depths: list[int] = field(default_factory=list)
 
 
 ConfigStore.instance().store(group="schema", name="data", node=DataConfig)

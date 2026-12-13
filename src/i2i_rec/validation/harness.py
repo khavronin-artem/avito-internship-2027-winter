@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from logging import getLogger
 from pathlib import Path
 from statistics import mean
@@ -48,6 +48,14 @@ _LOG = getLogger(__name__)
 
 
 @dataclass(frozen=True)
+class CandidateQuality:
+    """Request-macro shortlist recall and best possible reranked NDCG@10."""
+
+    recall: float
+    oracle_ndcg_at_10: float
+
+
+@dataclass(frozen=True)
 class ValidationResult:
     """Request-macro metrics; both are undefined when no request is scored."""
 
@@ -55,6 +63,7 @@ class ValidationResult:
     recall: float | None
     n_scored: int
     n_skipped: int
+    candidate_quality: dict[int, CandidateQuality] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -194,6 +203,7 @@ def run_validation(
     *,
     ndcg_k: int = K_NDCG,
     recall_k: int = K_RECALL,
+    candidate_depths: Sequence[int] = (),
 ) -> ValidationResult:
     """Fit a snapshot model and score requests with eligible first contacts.
 
@@ -203,7 +213,7 @@ def run_validation(
     Raises:
         ValueError: If either metric depth is nonpositive.
     """
-    if min(ndcg_k, recall_k) <= 0:
+    if min(ndcg_k, recall_k, *candidate_depths) <= 0:
         raise ValueError(_INVALID_DEPTH)
     items = split.items.collect()
     _ = model.fit(TrainingSnapshot(split.train, items))
@@ -211,16 +221,22 @@ def run_validation(
     model.prepare_requests(split.history, split.requests)
     ranker = _Ranker(model, _pools(items), split.already_messaged, split.history)
     ndcg_total = recall_total = 0.0
+    candidate_recall = dict.fromkeys(candidate_depths, 0.0)
+    oracle_ndcg = dict.fromkeys(candidate_depths, 0.0)
     n_scored = 0
     requests = split.requests.sort(_request_order(model))
     started = perf_counter()
     labeled = list(_labeled_requests(requests, split))
     ranked_requests = ranker.rank_many(
-        (request for request, _ in labeled), max(ndcg_k, recall_k)
+        (request for request, _ in labeled), max(ndcg_k, recall_k, *candidate_depths)
     )
     for (_, relevant), ranked in zip(labeled, ranked_requests, strict=True):
         ndcg_total += ndcg_at_k(ranked, relevant, ndcg_k)
         recall_total += recall_at_k(ranked, relevant, recall_k)
+        for depth in candidate_recall:
+            retrieved = relevant.intersection(ranked[:depth])
+            candidate_recall[depth] += len(retrieved) / len(relevant)
+            oracle_ndcg[depth] += ndcg_at_k(tuple(retrieved), relevant, K_NDCG)
         n_scored += 1
 
     _LOG.info(
@@ -231,6 +247,11 @@ def run_validation(
         recall_total / n_scored if n_scored > 0 else None,
         n_scored,
         split.requests.height - n_scored,
+        {
+            depth: CandidateQuality(total / n_scored, oracle_ndcg[depth] / n_scored)
+            for depth, total in candidate_recall.items()
+            if n_scored > 0
+        },
     )
 
 
@@ -243,6 +264,7 @@ def run_validation_multi(  # ruff: ignore[too-many-parameters]
     *,
     request_window_us: int = TRAIN_GAP_US,
     label_window_us: int = DAY_US,
+    candidate_depths: Sequence[int] = (),
 ) -> RollingResult:
     """Fit a fresh estimator clone on each cutoff's training snapshot.
 
@@ -265,6 +287,7 @@ def run_validation_multi(  # ruff: ignore[too-many-parameters]
                 request_window_us=request_window_us,
                 label_window_us=label_window_us,
             ),
+            candidate_depths=candidate_depths,
         )
         for cutoff in dict.fromkeys(cutoffs_us)
     }
@@ -279,25 +302,19 @@ def run_validation_multi(  # ruff: ignore[too-many-parameters]
     )
 
 
-def write_answers(
-    model: BaseRecommender,
+def prepare_submission(
     interactions: pl.LazyFrame,
-    items: pl.LazyFrame,
+    catalog: pl.DataFrame,
     requests: tuple[pl.LazyFrame] | tuple[pl.LazyFrame, pl.LazyFrame],
-    output_dir: Path,
-) -> tuple[Path, ...]:
-    """Fit the submission snapshot, then export the requested checker files.
-
-    ``requests`` contains the main request table, optionally followed by the
-    extended request table.
+) -> tuple[pl.LazyFrame, list[pl.DataFrame], dict[int, set[int]]]:
+    """Prepare the T=0 history, catalog-backed requests, and contact exclusions.
 
     Returns:
-        Paths to the completed checker files, in request table order.
+        History, main/extra request frames in input order, and contacts by user.
 
     Raises:
         ValueError: If supplied anchors are outside the supported request window.
     """
-    catalog = items.collect()
     history = interactions.filter(pl.col("ts") < 0)
     attrs = catalog.lazy().select(
         pl.col("item_id").alias("anchor_item_id"), "microcat_id", "region_id"
@@ -330,6 +347,25 @@ def write_answers(
         history.filter(pl.col("event_type") == "first_text_message").join(
             users, on="user_id", how="semi"
         )
+    )
+    return history, request_sets, contacts
+
+
+def write_answers(
+    model: BaseRecommender,
+    interactions: pl.LazyFrame,
+    items: pl.LazyFrame,
+    requests: tuple[pl.LazyFrame] | tuple[pl.LazyFrame, pl.LazyFrame],
+    output_dir: Path,
+) -> tuple[Path, ...]:
+    """Fit the submission snapshot, then export the main/extra checker files.
+
+    Returns:
+        Paths to the completed checker files, in request table order.
+    """
+    catalog = items.collect()
+    history, request_sets, contacts = prepare_submission(
+        interactions, catalog, requests
     )
     _ = model.fit(
         TrainingSnapshot(history.filter(pl.col("ts") < -TRAIN_GAP_US), catalog)

@@ -184,9 +184,16 @@ def test_load_config() -> None:
         "model_variant": None,
         "run_label": None,
         "answers_dir": None,
+        "ranking_dir": None,
+        "ranking_submission": False,
         "include_extra": False,
         "validation_run_id": None,
-        "validation": {"days": [7, 14, 21], "request_hours": 6, "label_hours": 24},
+        "validation": {
+            "days": [7, 14, 21],
+            "request_hours": 6,
+            "label_hours": 24,
+            "candidate_depths": [],
+        },
         "data": {
             "raw": {
                 "history": "data/raw/history.parquet",

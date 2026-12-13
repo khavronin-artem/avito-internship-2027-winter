@@ -102,6 +102,21 @@ class EmbeddingRecommender(BaseRecommender, ABC):
                 return pl.Series("score", self._scores(anchor, factors, known))
         return pl.repeat(0, candidates.height, dtype=pl.Float32, eager=True)
 
+    def score_pairs(self, anchors: pl.Series, items: pl.Series) -> pl.Series:
+        """Score bounded batches of anchor–candidate pairs.
+
+        Returns:
+            Cosine similarities, with nulls for missing vectors.
+        """
+        if self._item_ids.size == 0:
+            return pl.Series("score", [None] * len(items), dtype=pl.Float32)
+        a, anchor_known = self._candidate_factors(anchors.to_numpy())
+        b, item_known = self._candidate_factors(items.to_numpy())
+        scores = cast("NDArray[np.float32]", np.einsum("ij,ij->i", a, b))
+        return pl.Series("score", scores).set(
+            pl.Series(~(anchor_known & item_known)), None
+        )
+
     @override
     def shortlist_for_anchor(
         self,

@@ -61,14 +61,7 @@ def _scores(
     scores = index.scores(request.anchor, request.offset, eligible, _jaccard)
     if weight == 0:
         return scores
-    times, items = recent.get(request.user, _EMPTY_POSTINGS)
-    seeds: dict[int, None] = {}
-    for position in range(bisect_left(times, request.offset) - 1, -1, -1):
-        item = items[position]
-        if item != request.anchor:
-            seeds[item] = None
-            if len(seeds) == _HISTORY_DEPTH:
-                break
+    seeds = _history_seeds(recent, request)
     if len(seeds) == 0:
         return scores
 
@@ -84,6 +77,40 @@ def _scores(
         ).items():
             blended[item] = blended.get(item, 0.0) + per_item * score
     return blended
+
+
+def _history_seeds(recent: Postings, request: ShortlistRequest) -> dict[int, None]:
+    times, items = recent.get(request.user, _EMPTY_POSTINGS)
+    seeds: dict[int, None] = {}
+    for position in range(bisect_left(times, request.offset) - 1, -1, -1):
+        item = items[position]
+        if item != request.anchor:
+            seeds[item] = None
+            if len(seeds) == _HISTORY_DEPTH:
+                break
+    return seeds
+
+
+def partition_history(
+    history: pl.LazyFrame, catalog: pl.DataFrame, requests: pl.DataFrame, path: Path
+) -> dict[CatalogKey, int]:
+    """Write the active history for requested catalog shards in one pass.
+
+    Returns:
+        Mapping from catalog keys to the written partition IDs.
+    """
+    shards = requests.select(*_SHARD).drop_nulls("microcat_id").unique()
+    shards = shards.with_row_index("shard_id").select(*_SHARD, "shard_id")
+    items = catalog.lazy().join(shards.lazy(), on=_SHARD, nulls_equal=True)
+    history.select("user_id", "item_id", "ts", "event_type").join(
+        items.select("item_id", "shard_id"), on="item_id"
+    ).sink_parquet(
+        pl.PartitionBy(path, key="shard_id", include_key=False),
+        mkdir=True,
+        maintain_order=False,
+    )
+    rows = cast("Iterator[tuple[int, int | None, int]]", shards.iter_rows())
+    return {(microcat, region): shard_id for microcat, region, shard_id in rows}
 
 
 @dataclass(frozen=True)
@@ -157,20 +184,9 @@ class PersonalizedRecommender(BaseRecommender):
     ) -> None:
         """Partition active-item history by requested shard for independent workers."""
         partitions = TemporaryDirectory(prefix="personalized-")
-        shards = requests.select(*_SHARD).drop_nulls("microcat_id").unique()
-        shards = shards.with_row_index("shard_id").select(*_SHARD, "shard_id")
-        catalog = self._catalog.lazy().join(shards.lazy(), on=_SHARD, nulls_equal=True)
-        history.select("user_id", "item_id", "ts", "event_type").join(
-            catalog.select("item_id", "shard_id"), on="item_id"
-        ).sink_parquet(
-            pl.PartitionBy(partitions.name, key="shard_id", include_key=False),
-            mkdir=True,
-            maintain_order=False,
+        self._shard_ids = partition_history(
+            history, self._catalog, requests, Path(partitions.name)
         )
-        rows = cast("Iterator[tuple[int, int | None, int]]", shards.iter_rows())
-        self._shard_ids = {
-            (microcat, region): shard_id for microcat, region, shard_id in rows
-        }
         self._partitions = partitions
 
     @override
