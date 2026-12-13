@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
-from i2i_rec.data import clean, io
+import hydra
+import polars as pl
+from omegaconf import DictConfig
+
+from i2i_rec.config import DataConfig, read_section
+from i2i_rec.data import clean
+from i2i_rec.data.io import PROJECT_ROOT, data_path
 
 
-def main() -> None:
+@hydra.main(config_path=str(PROJECT_ROOT / "configs"), config_name="run")
+def main(cfg: DictConfig) -> None:
     """Run the data build: read raw, clean, write interim parquet."""
-    cfg = io.load_config()
+    data = read_section(cfg, "data", DataConfig)
     interactions = clean.clean_interactions(
-        io.read_history(cfg),
-        cfg.event_types,  # pyrefly: ignore[explicit-any-use]
+        pl.scan_parquet(data_path(data.raw.history)),
+        data.event_types,
     )
-    items = clean.clean_items(io.read_catalog(cfg))
-    io.write_interactions(interactions, cfg)
-    io.write_items(items, cfg)
+    items = clean.clean_items(pl.scan_parquet(data_path(data.raw.catalog)))
+    interactions.sink_parquet(data_path(data.interim.interactions))
+    items.sink_parquet(data_path(data.interim.items))
 
 
 if __name__ == "__main__":

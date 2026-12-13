@@ -1,0 +1,6 @@
+# Local validation cutoffs, in days before the collection moment. Each day d
+# becomes a cutoff T = -d * 24h with its own train/requests/labels windows
+# (docs/architecture.md, tasks/done/T-008.md).
+days: [7, 14, 21]
+request_hours: 6
+label_hours: 24

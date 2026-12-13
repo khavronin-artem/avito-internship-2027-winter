@@ -1,0 +1,253 @@
+"""Fit, rank and evaluate point-in-time recommendation requests."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from statistics import mean
+from tempfile import TemporaryDirectory
+from typing import cast
+
+import polars as pl
+from sklearn.base import clone
+
+from i2i_rec.models import BaseRecommender, PredictionBatch, TrainingSnapshot
+from i2i_rec.pipelines.rank import (
+    MAX_RECOMMENDATIONS,
+    build_pool,
+    rank_items,
+    write_answer,
+)
+from i2i_rec.validation.metrics import K_NDCG, K_RECALL, ndcg_at_k, recall_at_k
+from i2i_rec.validation.split import (
+    DAY_US,
+    TRAIN_GAP_US,
+    Split,
+    build_split,
+    contacts_by_user,
+)
+
+type CatalogKey = tuple[int, int | None]
+type Request = tuple[int, int, int, int | None, int | None]
+
+_INVALID_REQUESTS = (
+    "Submission anchor offsets must be in the final six hours of history"
+)
+_INVALID_DEPTH = "Metric ranking depths must be positive"
+_EMPTY_CUTOFFS = "Rolling validation requires at least one cutoff"
+
+
+@dataclass(frozen=True)
+class ValidationResult:
+    """Request-macro metrics; both are undefined when no request is scored."""
+
+    ndcg: float | None
+    recall: float | None
+    n_scored: int
+    n_skipped: int
+
+
+@dataclass(frozen=True)
+class RollingResult:
+    """Per-cutoff metrics and the equal-weight mean of nonempty folds."""
+
+    per_cutoff: dict[int, ValidationResult]
+    ndcg: float | None
+    recall: float | None
+
+
+@dataclass(frozen=True)
+class _Ranker:
+    model: BaseRecommender
+    pools: dict[CatalogKey, pl.DataFrame]
+    contacts: dict[int, set[int]]
+    history: pl.LazyFrame
+
+    def rank(self, request: Request, k: int) -> list[int]:
+        """Score a single request.
+
+        Returns:
+            Up to ``k`` eligible item IDs in ranked order.
+        """
+        user, anchor, offset, microcat, region = request
+        shard = self.pools.get((microcat, region)) if microcat is not None else None
+        if shard is None:
+            return []
+        pool = build_pool(anchor, shard, self.contacts.get(user, set()))
+        if pool.is_empty():
+            return []
+        candidates = pool.with_columns(
+            user_id=pl.lit(user, dtype=pl.Int32),
+            anchor_item_id=pl.lit(anchor, dtype=pl.Int32),
+            anchor_view_offset_us=pl.lit(offset, dtype=pl.Int64),
+        )
+        scores = self.model.predict(
+            PredictionBatch(candidates, self.history.filter(pl.col("ts") < offset))
+        )
+        return rank_items(pool, scores, k)
+
+
+def _pools(items: pl.DataFrame) -> dict[CatalogKey, pl.DataFrame]:
+    return cast(
+        "dict[CatalogKey, pl.DataFrame]",
+        items.partition_by("microcat_id", "region_id", as_dict=True),
+    )
+
+
+def run_validation(
+    model: BaseRecommender,
+    split: Split,
+    *,
+    ndcg_k: int = K_NDCG,
+    recall_k: int = K_RECALL,
+) -> ValidationResult:
+    """Fit a snapshot model and score requests with eligible first contacts.
+
+    Returns:
+        Macro-averaged metrics and scored/skipped request counts.
+
+    Raises:
+        ValueError: If either metric depth is nonpositive.
+    """
+    if min(ndcg_k, recall_k) <= 0:
+        raise ValueError(_INVALID_DEPTH)
+    items = split.items.collect()
+    _ = model.fit(TrainingSnapshot(split.train, items))
+    ranker = _Ranker(model, _pools(items), split.already_messaged, split.history)
+    ndcg_total = recall_total = 0.0
+    n_scored = 0
+    for row in split.requests.iter_rows():
+        request = cast("Request", row)
+        user, anchor, _, microcat, region = request
+        if microcat is None:
+            continue
+        relevant = split.labels.get((user, microcat, region), set()) - {anchor}
+        if len(relevant) == 0:
+            continue
+        ranked = ranker.rank(request, max(ndcg_k, recall_k))
+        ndcg_total += ndcg_at_k(ranked, relevant, ndcg_k)
+        recall_total += recall_at_k(ranked, relevant, recall_k)
+        n_scored += 1
+
+    return ValidationResult(
+        ndcg_total / n_scored if n_scored > 0 else None,
+        recall_total / n_scored if n_scored > 0 else None,
+        n_scored,
+        split.requests.height - n_scored,
+    )
+
+
+def run_validation_multi(
+    model: BaseRecommender,
+    interactions: pl.LazyFrame,
+    items: pl.LazyFrame,
+    cutoffs_us: Sequence[int],
+    *,
+    request_window_us: int = TRAIN_GAP_US,
+    label_window_us: int = DAY_US,
+) -> RollingResult:
+    """Fit a fresh estimator clone on each cutoff's training snapshot.
+
+    Returns:
+        Each fold's metrics and the mean across folds with scored requests.
+
+    Raises:
+        ValueError: If no cutoffs are provided.
+    """
+    if len(cutoffs_us) == 0:
+        raise ValueError(_EMPTY_CUTOFFS)
+
+    per_cutoff = {
+        cutoff: run_validation(
+            cast(BaseRecommender, clone(model)),
+            build_split(
+                interactions,
+                items,
+                cutoff,
+                request_window_us=request_window_us,
+                label_window_us=label_window_us,
+            ),
+        )
+        for cutoff in dict.fromkeys(cutoffs_us)
+    }
+    ndcg = [result.ndcg for result in per_cutoff.values() if result.ndcg is not None]
+    recall = [
+        result.recall for result in per_cutoff.values() if result.recall is not None
+    ]
+    return RollingResult(
+        per_cutoff,
+        mean(ndcg) if len(ndcg) > 0 else None,
+        mean(recall) if len(recall) > 0 else None,
+    )
+
+
+def write_answers(
+    model: BaseRecommender,
+    interactions: pl.LazyFrame,
+    items: pl.LazyFrame,
+    requests: tuple[pl.LazyFrame, pl.LazyFrame],
+    output_dir: Path,
+) -> tuple[Path, Path]:
+    """Fit the submission snapshot, then export both request sets with shared ranking.
+
+    ``requests`` contains the main and extended request tables, in that order.
+
+    Returns:
+        Paths to the two completed checker files, in the same order.
+
+    Raises:
+        ValueError: If supplied anchors are outside the supported request window.
+    """
+    catalog = items.collect()
+    history = interactions.filter(pl.col("ts") < 0)
+    attrs = catalog.lazy().select(
+        pl.col("item_id").alias("anchor_item_id"), "microcat_id", "region_id"
+    )
+    request_sets = [
+        frame.join(attrs, on="anchor_item_id", how="left", maintain_order="left")
+        .select(
+            "request_id",
+            "user_id",
+            "anchor_item_id",
+            "anchor_view_offset_us",
+            "microcat_id",
+            "region_id",
+        )
+        .collect()
+        for frame in requests
+    ]
+    if any(
+        not frame.filter(
+            ~pl.col("anchor_view_offset_us").is_between(-TRAIN_GAP_US, 0, closed="left")
+            | pl.col("anchor_view_offset_us").is_null()
+        ).is_empty()
+        for frame in request_sets
+    ):
+        raise ValueError(_INVALID_REQUESTS)
+    users = (
+        pl.concat([frame.select("user_id") for frame in request_sets]).unique().lazy()
+    )
+    contacts = contacts_by_user(
+        history.filter(pl.col("event_type") == "first_text_message").join(
+            users, on="user_id", how="semi"
+        )
+    )
+    _ = model.fit(
+        TrainingSnapshot(history.filter(pl.col("ts") < -TRAIN_GAP_US), catalog)
+    )
+    ranker = _Ranker(model, _pools(catalog), contacts, history)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    answer = output_dir / "answer.csv"
+    answer_extra = output_dir / "answer_extra.csv"
+    with TemporaryDirectory(dir=output_dir) as staging:
+        for path, frame in zip((answer, answer_extra), request_sets, strict=True):
+            request_ids = cast("list[str]", frame["request_id"].to_list())
+            rankings = (
+                ranker.rank(cast("Request", row), MAX_RECOMMENDATIONS)
+                for row in frame.drop("request_id").iter_rows()
+            )
+            write_answer(request_ids, rankings, Path(staging) / path.name)
+        for path in (answer, answer_extra):
+            _ = (Path(staging) / path.name).replace(path)
+    return answer, answer_extra

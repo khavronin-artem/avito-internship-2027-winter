@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
+from hydra import compose, initialize_config_dir
+from hydra.errors import ConfigCompositionException
 from omegaconf import OmegaConf
 
-from i2i_rec.data import io
+from i2i_rec.config import DataConfig, ValidationConfig, read_section
 from i2i_rec.data.clean import clean_interactions, clean_items
+from i2i_rec.data.io import PROJECT_ROOT
 
 EVENT_TYPES = ["view", "favorite", "first_text_message"]
 
@@ -172,15 +175,38 @@ def test_clean_items_keeps_null_region(catalog: pl.LazyFrame) -> None:
 
 def test_load_config() -> None:
     """The data config deserializes to the repo-relative paths and categories."""
-    cfg = io.load_config()
+    with initialize_config_dir(config_dir=str(PROJECT_ROOT / "configs")):
+        cfg = compose(config_name="run")
+    assert read_section(cfg, "data", DataConfig).event_types == EVENT_TYPES
+    assert read_section(cfg, "validation", ValidationConfig).days == [7, 14, 21]
     assert OmegaConf.to_container(cfg) == {
-        "raw": {
-            "history": "data/raw/history.parquet",
-            "catalog": "data/raw/catalog.parquet",
+        "model": {"_target_": "???"},
+        "answers_dir": None,
+        "validation": {"days": [7, 14, 21], "request_hours": 6, "label_hours": 24},
+        "data": {
+            "raw": {
+                "history": "data/raw/history.parquet",
+                "catalog": "data/raw/catalog.parquet",
+                "requests": "data/raw/requests.parquet",
+                "requests_extra": "data/raw/requests_extra.parquet",
+            },
+            "interim": {
+                "interactions": "data/interim/interactions.parquet",
+                "items": "data/interim/items.parquet",
+            },
+            "event_types": EVENT_TYPES,
         },
-        "interim": {
-            "interactions": "data/interim/interactions.parquet",
-            "items": "data/interim/items.parquet",
-        },
-        "event_types": EVENT_TYPES,
     }
+
+
+@pytest.mark.parametrize(
+    "override",
+    ["validation.days=[1.5]", "validation.days=[true]", "validation.label_hours=wrong"],
+)
+def test_config_rejects_invalid_types(override: str) -> None:
+    """Reject malformed values during Hydra composition, before a pipeline runs."""
+    with (
+        initialize_config_dir(config_dir=str(PROJECT_ROOT / "configs")),
+        pytest.raises(ConfigCompositionException, match="Error merging override"),
+    ):
+        _ = compose(config_name="run", overrides=[override])

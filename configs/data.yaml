@@ -1,6 +1,8 @@
 raw:
   history: data/raw/history.parquet
   catalog: data/raw/catalog.parquet
+  requests: data/raw/requests.parquet
+  requests_extra: data/raw/requests_extra.parquet
 
 interim:
   interactions: data/interim/interactions.parquet
