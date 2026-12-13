@@ -59,6 +59,9 @@ uv run python -m i2i_rec.pipelines.build_popularity
 на диске, если системный временный каталог находится в оперативной памяти.
 Другой класс можно передать через `model._target_`.
 Для каждой отсечки валидации обучается отдельный клон модели.
+`model=als` выбирает [CPU ALS](../configs/model/als.yaml). Для локального
+запуска можно переопределить `model.factors`, `model.iterations`,
+`model.regularization` и `model.num_threads`.
 
 ```sh
 validation_id=$(uv run i2i-rec model=popularity)

@@ -978,9 +978,12 @@ dependencies = [
     { name = "hydra-core" },
     { name = "implicit" },
     { name = "mlflow" },
+    { name = "numpy" },
     { name = "omegaconf" },
     { name = "polars" },
     { name = "scikit-learn" },
+    { name = "scipy" },
+    { name = "threadpoolctl" },
 ]
 
 [package.dev-dependencies]
@@ -998,9 +1001,12 @@ requires-dist = [
     { name = "hydra-core", specifier = ">=1.4.0rc3" },
     { name = "implicit", specifier = ">=0.7.3" },
     { name = "mlflow", specifier = ">=3.18.1" },
+    { name = "numpy" },
     { name = "omegaconf", specifier = ">=2.3.1" },
     { name = "polars", specifier = ">=2.2.0" },
     { name = "scikit-learn", specifier = ">=1.10.0" },
+    { name = "scipy" },
+    { name = "threadpoolctl" },
 ]
 
 [package.metadata.requires-dev]

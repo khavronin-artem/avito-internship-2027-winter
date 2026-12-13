@@ -1,0 +1,8 @@
+# @package _global_
+model_variant: als-cosine
+model:
+  _target_: i2i_rec.als.ALSRecommender
+  factors: 16
+  iterations: 8
+  regularization: 0.1
+  num_threads: 4

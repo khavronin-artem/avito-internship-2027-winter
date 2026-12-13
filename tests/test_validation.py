@@ -410,15 +410,25 @@ def test_popularity_window() -> None:
             (["model=itemknn"], "itemknn-cosine", False),
             {"_target_": "i2i_rec.itemknn.ItemKNNRecommender"},
         ),
+        (
+            (["model=als"], "als-cosine", True),
+            {
+                "_target_": "i2i_rec.als.ALSRecommender",
+                "factors": 16,
+                "iterations": 8,
+                "regularization": 0.1,
+                "num_threads": 4,
+            },
+        ),
     ],
-    ids=["popularity", "itemknn"],
+    ids=["popularity", "itemknn", "als"],
 )
 def test_cli_tracks_validation_and_submission(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     model_config: tuple[list[str], str, bool],
-    expected_model: dict[str, str | int],
+    expected_model: dict[str, str | int | float],
 ) -> None:
     """Track main-only and extended exports without requiring unused inputs."""
     model_overrides, variant, include_extra = model_config
@@ -490,7 +500,7 @@ def test_cli_tracks_validation_and_submission(
 def _assert_export_files(
     tmp_path: Path,
     submission_id: str,
-    expected_model: dict[str, str | int],
+    expected_model: dict[str, str | int | float],
     *,
     include_extra: bool,
 ) -> None:
