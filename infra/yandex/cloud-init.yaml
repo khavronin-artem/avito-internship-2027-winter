@@ -1,7 +1,7 @@
 #cloud-config
 ssh_pwauth: false
 package_update: true
-packages: [ca-certificates, curl, git, rsync, sqlite3, time]
+  packages: [build-essential, ca-certificates, curl, git, rsync, sqlite3, time]
 write_files:
   - path: /etc/systemd/journald.conf.d/i2i.conf
     content: |
