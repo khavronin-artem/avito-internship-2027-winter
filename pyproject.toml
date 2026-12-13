@@ -6,8 +6,9 @@ readme = "README.md"
 authors = [
     { name = "Khavronin Artem", email = "99955499+khavronin-artem@users.noreply.github.com" },
 ]
-requires-python = ">=3.13"
+requires-python = ">=3.13,<3.14"
 dependencies = [
+    "gensim>=4.4.0", # Skip-gram training for Item2Vec.
     "hydra-core>=1.4.0rc3",
     "implicit>=0.7.3", # CPU ALS for item embeddings.
     "mlflow>=3.18.1",
@@ -37,7 +38,6 @@ prerelease-package = { hydra-core = "allow" }
 
 
 [tool.ruff]
-# target-version = "py314"
 line-length = 88
 
 [tool.ruff.lint]
