@@ -47,16 +47,25 @@ def _postings(pairs: pl.DataFrame, key: str, value: str) -> Postings:
     }
 
 
+def _first_pairs(history: pl.LazyFrame) -> pl.DataFrame:
+    """Reduce interactions to first occurrences.
+
+    Returns:
+        Distinct user–item pairs sorted by their first-event timestamp.
+    """
+    return (
+        history.group_by("user_id", "item_id")
+        .agg(pl.col("ts").min())
+        .sort("ts")
+        .collect(engine="streaming")
+    )
+
+
 class _HistoryIndex:
     """Sparse binary user × item matrix as time-ordered row and column postings."""
 
     def __init__(self, history: pl.LazyFrame) -> None:
-        pairs = (
-            history.group_by("user_id", "item_id")
-            .agg(pl.col("ts").min())
-            .sort("ts")
-            .collect(engine="streaming")
-        )
+        pairs = _first_pairs(history)
         self.by_item = _postings(pairs, "item_id", "user_id")
         self.by_user = _postings(pairs, "user_id", "item_id")
 

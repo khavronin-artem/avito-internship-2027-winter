@@ -7,11 +7,17 @@ import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
+from i2i_rec.covisitation import _HistoryIndex, _jaccard  # ruff: ignore[import-private-name]
+from i2i_rec.models import ShortlistRequest
 from i2i_rec.personalized import PersonalizedRecommender
 from i2i_rec.pipelines.build_ranking import (
     build_cache,
     historical_input,
     submission_input,
+)
+from i2i_rec.pipelines.ranking_shard import (
+    _ShardIndex,  # ruff: ignore[import-private-name]
+    _similarities,  # ruff: ignore[import-private-name]
 )
 from i2i_rec.validation.split import DAY_US, HOUR_US, build_split
 
@@ -19,6 +25,48 @@ _T = -DAY_US
 _ANCHOR = _T - HOUR_US
 _OLD = _T - 7 * HOUR_US
 _KEYS = ["request_id", "candidate_item_id"]
+
+
+def test_shard_similarities_match_point_in_time_reference() -> None:
+    """Keep first-event counts and seed scores exact across request times."""
+    events = pl.LazyFrame(
+        [
+            (1, -10, 9),
+            (1, -10, 1),
+            (1, 20, 2),
+            (1, 30, 4),
+            (2, -10, 2),
+            (2, 20, 1),
+            (2, 99, 2),
+            (3, 20, 4),
+            (3, 30, 2),
+        ],
+        schema=["user_id", "item_id", "ts"],
+        orient="row",
+    )
+    eligible = {-10, 20, 30, 1000}
+    reference = _HistoryIndex(events)
+    index = _ShardIndex(events, pl.Series(sorted(eligible)))
+    recent = {1: ([2, 4], [20, 30])}
+    cases = [(1, ()), (3, (20,)), (4, (20,)), (5, (30, 20)), (5, (30, 20))]
+    for offset, seeds in cases:
+        index.advance(offset)
+        request = ShortlistRequest((1, None), 1, -10, offset, 100)
+        anchor_count, _, anchor, history = _similarities(index, recent, request)
+        assert anchor_count == reference.item_count(-10, offset)
+        assert anchor == reference.scores(-10, offset, eligible, _jaccard)
+        assert anchor.get(99) is None
+        if len(seeds) == 0:
+            assert history is None
+            continue
+        expected_history: dict[int, float] = {}
+        for seed in seeds:
+            scores = reference.scores(seed, offset, eligible, _jaccard)
+            for item, score in scores.items():
+                expected_history[item] = expected_history.get(item, 0.0) + (
+                    score / len(seeds)
+                )
+        assert history == expected_history
 
 
 @pytest.fixture
