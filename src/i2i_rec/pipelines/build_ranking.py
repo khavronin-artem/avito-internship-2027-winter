@@ -285,8 +285,18 @@ def build_cache(
             output.mkdir()
             metrics = _materialize(source, model, stage, output)
             metrics["build_seconds"] = perf_counter() - started
+            dataset = {
+                "path": destination.relative_to(root).as_posix(),
+                "files": {
+                    path.name: path.stat().st_size for path in output.glob("*.parquet")
+                },
+            }
             _ = (output / metadata.name).write_text(
-                json.dumps({"identity": identity, "metrics": metrics}, indent=2) + "\n",
+                json.dumps(
+                    {"identity": identity, "metrics": metrics, "dataset": dataset},
+                    indent=2,
+                )
+                + "\n",
                 encoding="utf-8",
             )
             try:

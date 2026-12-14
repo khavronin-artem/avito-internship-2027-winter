@@ -161,7 +161,7 @@ checkout, не меняя локальные файлы и не перезапи
 ### Отбор кандидатов и расчёт признаков
 
 После подготовки ВМ и данных проверьте [отбор кандидатов (retrieval)
-и расчёт признаков (feature generation)](../tasks/T-014.md) на одной
+и расчёт признаков (feature generation)](../tasks/done/T-014.md) на одной
 исторической отсечке:
 
 ```sh
@@ -173,8 +173,17 @@ scripts/cloud run model=personalized ranking_dir=data/processed/ranking \
 размеченных исторических признаков собрать признаки для инференса на T=0
 (`main.parquet` и `extra.parquet`), укажите
 `ranking_submission=true include_extra=true`. Путь к готовому каталогу
-появится в журнале. В нём будут Parquet и `metadata.json`; MLflow сохраняет
-метрики и метаданные, а Parquet остаётся на машине, где выполнена сборка.
+появится в журнале. Для завершённого облачного запуска скачайте все его Parquet
+и `metadata.json` в `data/processed/ranking/` до выключения ВМ:
+
+```sh
+scripts/cloud pull-datasets MLFLOW_RUN_ID
+```
+
+Используйте ID запуска MLflow из журнала, а не `run.XXXXXXXX`. Команда
+работает и для прежних запусков T-014; она не пересчитывает признаки и не
+заменяет уже скачанные датасеты. Метрики и историю запуска, как и раньше,
+забирает `scripts/cloud pull-mlflow`.
 
 `ndcg_at_10` оценивает исходный порядок кандидатов до переранжирования. Метрики
 `candidate_recall_at_<k>` и `oracle_ndcg_at_10_from_<k>` считают полноту и

@@ -5,6 +5,7 @@ usage() {
     cat <<'EOF'
 Usage: scripts/cloud up | sync-data | import-mlflow | run [Hydra overrides...]
        scripts/cloud logs JOB_ID | ui | pull-mlflow | down
+       scripts/cloud pull-datasets MLFLOW_RUN_ID
 Set I2I_CLOUD_CONFIG to override infra/yandex/.env.
 EOF
 }
@@ -13,7 +14,7 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 action=${1:-help}
 case "$action" in
     help|-h|--help) usage; exit ;;
-    up|sync-data|import-mlflow|pull-mlflow|run|logs|ui|down) shift ;;
+    up|sync-data|import-mlflow|pull-mlflow|pull-datasets|run|logs|ui|down) shift ;;
     *) usage >&2; exit 2 ;;
 esac
 
@@ -142,6 +143,23 @@ cat "$snapshot_dir/mlflow.db"
 REMOTE
         with_transport uv run --locked --no-dev python \
             "$infra/pull-mlflow.py" "$work/cloud.db" "$host"
+        ;;
+    pull-datasets)
+        [[ $# -eq 1 && ${1:-} =~ ^[0-9a-f]{32}$ ]] || die "Expected one MLflow run ID."
+        connect
+        uri=$(remote "sqlite3 -bail -readonly '$remote_root/tracking/mlflow.db' \
+            \"SELECT artifact_uri FROM runs WHERE run_uuid = '$1' \
+            AND status = 'FINISHED' AND lifecycle_stage = 'active';\"")
+        artifacts=${uri#file://}
+        artifacts=${artifacts%/}
+        [[ "$artifacts" =~ ^/srv/i2i/(tracking|repo)/mlruns/[0-9]+/$1/artifacts$ ]] ||
+            die "Expected a completed MLflow run with VM artifacts: $1"
+        mkdir "$work/artifacts"
+        transfer --include='/config.yaml' --include='/cutoff_*/' \
+            --include='/cutoff_*/metadata.json' --exclude='*' \
+            "$host:$artifacts/" "$work/artifacts/"
+        with_transport uv run --locked --no-dev python \
+            "$infra/pull-datasets.py" "$work/artifacts" "$host"
         ;;
     run)
         connect
