@@ -26,11 +26,12 @@ Proposed
 
 Задачи распадаются на два семейства:
 
-- **unsupervised retrieval** (T-001…T-011): popularity, co-visitation, ItemKNN,
-  MF/ALS, Item2Vec, Swing, EASE/SLIM/ELSA, LightGNN, персонализация по истории
-  пользователя (T-006). Каждая строит счёт `(anchor, item)`.
-- **supervised ranker** (T-012 GBDT, T-013 deep): учится объединять счета retrieval
-  + пользовательские и кросс-признаки в одну релевантность по метке
+- **отбор кандидатов (retrieval)** без разметки (T-001…T-011): popularity,
+  co-visitation, ItemKNN, MF/ALS, Item2Vec, Swing, EASE/SLIM/ELSA, LightGNN,
+  персонализация по истории пользователя (T-006). Каждая модель оценивает
+  пару `(anchor, item)`.
+- **переранжирование (reranking)** с учителем (T-012 GBDT, T-013 deep): объединяет
+  оценки отбора, пользовательские и кросс-признаки в оценку релевантности по метке
   `first_text_message in (T, T+24h]`.
 
 Ключевые ограничения:
