@@ -153,6 +153,8 @@ def _diagnose(
     baseline: list[int],
     relevant: set[int],
 ) -> None:
+    totals["ndcg_at_10"] += ndcg_at_k(ranking, relevant)
+    totals["id_backfill_ndcg_at_10"] += ndcg_at_k(baseline, relevant)
     totals["id_backfill_recall_at_100"] += recall_at_k(baseline, relevant, LIMIT)
     totals["id_backfill_oracle_ndcg_at_10"] += ndcg_at_k(
         tuple(relevant.intersection(baseline)), relevant

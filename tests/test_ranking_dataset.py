@@ -74,6 +74,8 @@ def test_ranker_dataset_backfill_and_label_isolation(
     )
     assert metrics["candidate_recall_at_100"] == 1
     assert metrics["id_backfill_recall_at_100"] == 0
+    assert 0 < metrics["ndcg_at_10"] < metrics["oracle_ndcg_at_10_from_100"]
+    assert metrics["id_backfill_ndcg_at_10"] == 0
     rows = pl.read_parquet(cache / "historical.parquet").sort(_KEYS)
     first = rows.filter(
         pl.col("user_id").eq(1) & pl.col("anchor_view_offset_us").eq(_ANCHOR)
@@ -104,11 +106,41 @@ def test_ranker_dataset_backfill_and_label_isolation(
     assert_frame_equal(rows.drop("label"), changed.drop("label"))
 
 
+def test_historical_relevance_counts_items_outside_retrieval(
+    tmp_path: Path, ranking_inputs: tuple[pl.LazyFrame, pl.LazyFrame]
+) -> None:
+    """Store full relevance counts even when some labels are not retrieved."""
+    interactions, items = ranking_inputs
+    split = build_split(interactions, items, _T)
+    split.labels[5, 1, 2] = {2000}
+    split.labels[1, 1, None].add(998)
+    source = historical_input(split)
+    path, metrics = build_cache(
+        source, PersonalizedRecommender(workers=1), tmp_path, {}
+    )
+    rows = pl.read_parquet(path / "historical.parquet")
+    assert rows.height == 201
+    assert rows.filter(pl.col("label"))["candidate_item_id"].to_list() == [999, 999]
+    relevance = pl.read_parquet(path / "historical_relevance.parquet")
+    assert relevance.sort("request_id")["relevant_count"].to_list() == [2, 2, 0]
+    assert metrics["evaluated_requests"] == 2
+
+
 def test_ranker_dataset_submission_sets(
     tmp_path: Path, ranking_inputs: tuple[pl.LazyFrame, pl.LazyFrame]
 ) -> None:
     """Publish both request sets without labels and preserve input request IDs."""
     interactions, items = ranking_inputs
+    old_views = interactions.filter(
+        pl.col("ts").eq(_OLD), pl.col("event_type").eq("view")
+    )
+    interactions = pl.concat(
+        [
+            interactions,
+            old_views.with_columns(ts=pl.col("ts") - 1),
+            old_views.with_columns(ts=pl.col("ts") - 2),
+        ]
+    )
     requests = pl.LazyFrame(
         {
             "request_id": ["test"],
@@ -132,3 +164,7 @@ def test_ranker_dataset_submission_sets(
         assert rows["request_id"].unique().to_list() == [request_id]
         assert "label" not in rows.columns
         assert rows["candidate_item_id"].is_in([10, 12, 999]).sum() == 0
+        known = rows.filter(pl.col("candidate_item_id").eq(11))
+        assert known.height == 1
+        assert known["mf_similarity"].null_count() == 0
+        assert known["item2vec_cosine"].null_count() == 0

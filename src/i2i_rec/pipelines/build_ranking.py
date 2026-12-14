@@ -34,7 +34,7 @@ from i2i_rec.validation.harness import prepare_submission
 from i2i_rec.validation.split import TRAIN_GAP_US, Split
 
 _LOG = getLogger(__name__)
-_VERSION = 1
+_VERSION = 2
 _GROUP = ("microcat_id", "region_id")
 _LABEL_KEYS = ("user_id", *_GROUP, "candidate_item_id")
 _REQUEST_COLUMNS = (
@@ -44,6 +44,7 @@ _REQUEST_COLUMNS = (
     "anchor_item_id",
     "anchor_view_offset_us",
 )
+_EMBEDDING_FEATURES = {"mf_similarity": pl.Float32, "item2vec_cosine": pl.Float32}
 
 
 @dataclass(frozen=True)
@@ -191,6 +192,20 @@ def _attach_labels(rows: pl.LazyFrame, labels: Targets) -> pl.LazyFrame:
     ).with_columns(pl.col("label").fill_null(False))
 
 
+def _write_relevance(frame: pl.DataFrame, labels: Targets, path: Path) -> None:
+    requests = frame.select("request_id", "user_id", "anchor_item_id", *_GROUP)
+    keys = cast("Iterator[tuple[str, int, int, int, int | None]]", requests.iter_rows())
+    counts = []
+    for request_id, user, anchor, microcat, region in keys:
+        items = labels.get((user, microcat, region), set())
+        counts.append((request_id, len(items) - int(anchor in items)))
+    pl.DataFrame(
+        counts,
+        schema={"request_id": pl.String, "relevant_count": pl.UInt32},
+        orient="row",
+    ).write_parquet(path)
+
+
 def _materialize(
     source: RankingInput, model: PersonalizedRecommender, stage: Path, output: Path
 ) -> dict[str, float]:
@@ -214,13 +229,7 @@ def _materialize(
     rows = (
         pl.scan_parquet(parts, hive_partitioning=False)
         if len(parts) > 0
-        else pl.LazyFrame(
-            schema={
-                **FEATURE_SCHEMA,
-                "mf_similarity": pl.Float32,
-                "item2vec_cosine": pl.Float32,
-            }
-        )
+        else pl.LazyFrame(schema={**FEATURE_SCHEMA, **_EMBEDDING_FEATURES})
     )
     metrics = {metric: value / evaluated for metric, value in totals.items()}
     metrics["evaluated_requests"] = float(evaluated)
@@ -229,6 +238,7 @@ def _materialize(
         selected = rows.filter(pl.col("request_set") == name).drop("request_set")
         if source.labels is not None:
             selected = _attach_labels(selected, source.labels)
+            _write_relevance(frame, source.labels, output / f"{name}_relevance.parquet")
         selected.sink_parquet(path)
         metrics[f"{name}_requests"] = float(frame.height)
         metrics[f"{name}_bytes"] = float(path.stat().st_size)

@@ -158,22 +158,35 @@ checkout, не меняя локальные файлы и не перезапи
 должны иметь одинаковую версию схемы MLflow.
 Перенос проверяется командой `bash tests/cloud-import.sh` без создания ВМ.
 
-### Датасет для ранжирования
+### Отбор кандидатов и расчёт признаков
 
-После подготовки ВМ и данных соберите одну историческую отсечку [T-014](../tasks/T-014.md):
+После подготовки ВМ и данных проверьте [отбор кандидатов (retrieval)
+и расчёт признаков (feature generation)](../tasks/T-014.md) на одной
+исторической отсечке:
 
 ```sh
-scripts/cloud run model=personalized ranking_dir=data/processed/ranking 'validation.days=[7]'
+scripts/cloud run model=personalized ranking_dir=data/processed/ranking \
+  'validation.days=[7]'
 ```
 
 Те же аргументы можно передать локально в `uv run i2i-rec`. Чтобы вместо
-исторической отсечки собрать немаркированные `main.parquet` и `extra.parquet`,
-укажите `ranking_submission=true include_extra=true`. Путь к готовому каталогу
+размеченных исторических признаков собрать признаки для инференса на T=0
+(`main.parquet` и `extra.parquet`), укажите
+`ranking_submission=true include_extra=true`. Путь к готовому каталогу
 появится в журнале. В нём будут Parquet и `metadata.json`; MLflow сохраняет
 метрики и метаданные, а Parquet остаётся на машине, где выполнена сборка.
 
-Метрики `candidate_recall_at_<k>` и `oracle_ndcg_at_10_from_<k>` считают полноту
-и NDCG@10 при идеальном порядке первых `k` кандидатов. Они учитывают все
+`ndcg_at_10` оценивает исходный порядок кандидатов до переранжирования. Метрики
+`candidate_recall_at_<k>` и `oracle_ndcg_at_10_from_<k>` считают полноту и
+NDCG@10 при идеальном порядке первых `k` кандидатов. Они учитывают все
 релевантные айтемы запроса, включая пропущенные. Метрики `id_backfill_*`
-показывают результат того же T-006 с добором по ID при бюджете 100. Время и пик
-RSS процесса смотрите в журнале задания.
+показывают результат того же T-006 с добором по ID при бюджете записанного
+датасета. Время и пик RSS процесса смотрите в журнале задания.
+
+Затем рассчитайте признаки для инференса только по основным запросам T=0
+с тем же лимитом кандидатов:
+
+```sh
+scripts/cloud run model=personalized ranking_dir=data/processed/ranking \
+  ranking_submission=true include_extra=false
+```
