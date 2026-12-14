@@ -82,8 +82,8 @@ answers_dir=$(mktemp -d)
 submission_id=$(uv run i2i-rec model=popularity "answers_dir=$answers_dir" "validation_run_id=$validation_id")
 ```
 
-Каждая команда печатает ID своего запуска MLflow. По умолчанию MLflow хранит
-метрики в `mlflow.db`, артефакты — в `mlruns/`. Если задан `MLFLOW_TRACKING_URI`,
+Каждая команда печатает ID своего запуска MLflow. База по умолчанию —
+`mlflow.db`, артефакты — в `mlruns/`. Если задан `MLFLOW_TRACKING_URI`,
 используйте то же значение при просмотре и скачивании.
 
 ```sh
@@ -92,10 +92,6 @@ download_dir=$(mktemp -d)
 uv run mlflow artifacts download --run-id "$submission_id" --artifact-path answer.csv --dst-path "$download_dir"
 ```
 
-В `data.metrics` ключи `ndcg_at_10` и `recall_at_100` содержат средние по отсечкам.
-Ключи с префиксом `cutoff_<смещение в микросекундах>/` содержат метрики и число
-оценённых (`n_scored`) и пропущенных (`n_skipped`) запросов по отсечке. Отсечки
-без оценённых запросов не участвуют в среднем; неопределённые метрики не записываются.
 Отсечки заданы в [`configs/validation.yaml`](../configs/validation.yaml);
 например, `validation.days=[3,7,14]` переопределяет их для одного запуска.
 
@@ -153,54 +149,39 @@ scripts/cloud down
 переносит снимок базы и обновляет в нём пути к артефактам из `mlruns/` этого
 checkout, не меняя локальные файлы и не перезаписывая существующую облачную базу.
 `pull-mlflow` переносит запуски со статусами `FINISHED`, `FAILED` и `KILLED`
-в локальный эксперимент `Yandex Cloud`, сохраняя ID, метрики, параметры и теги.
+в локальный эксперимент `Yandex Cloud`, сохраняя их ID.
 Повторный вызов не дублирует запуски и не заменяет уже скачанные файлы. Обе базы
 должны иметь одинаковую версию схемы MLflow.
 Перенос проверяется командой `bash tests/cloud-import.sh` без создания ВМ.
 
-### Отбор кандидатов и расчёт признаков
+## Отбор кандидатов и расчёт признаков
 
-После подготовки ВМ и данных проверьте [отбор кандидатов (retrieval)
-и расчёт признаков (feature generation)](../tasks/done/T-014.md) на одной
-исторической отсечке:
+Для воспроизведения [финального набора признаков](../tasks/done/T-014.md#result)
+после сборки канонических данных запустите из корня репозитория:
 
 ```sh
-scripts/cloud run model=personalized ranking_dir=data/processed/ranking \
-  'validation.days=[7]'
+uv run --locked i2i-rec model=personalized ranking_dir=data/processed/ranking \
+  'validation.days=[14,7]'
+uv run --locked i2i-rec model=personalized ranking_dir=data/processed/ranking \
+  ranking_submission=true
 ```
 
-Те же аргументы можно передать локально в `uv run i2i-rec`. Чтобы вместо
-размеченных исторических признаков собрать признаки для инференса на T=0
-(`main.parquet` и `extra.parquet`), укажите
-`ranking_submission=true include_extra=true`. Путь к готовому каталогу
-появится в журнале. Для завершённого облачного запуска скачайте все его Parquet
-и `metadata.json` в `data/processed/ranking/` до выключения ВМ:
+Первая команда создаёт каталоги с `historical.parquet` и
+`historical_relevance.parquet` для `−14d` и `−7d`, вторая — `main.parquet`
+для T=0. Пути указаны в журнале. Для дополнительного набора признаков
+`extra.parquet` передайте `include_extra=true` во вторую команду.
+
+На ВМ передайте те же аргументы в `scripts/cloud run`. После каждого
+облачного запуска скачайте Parquet и `metadata.json` до выключения ВМ:
 
 ```sh
 scripts/cloud pull-datasets MLFLOW_RUN_ID
 ```
 
-Используйте ID запуска MLflow из журнала, а не `run.XXXXXXXX`. Команда
-работает и для прежних запусков T-014; она не пересчитывает признаки и не
-заменяет уже скачанные датасеты. Метрики и историю запуска, как и раньше,
-забирает `scripts/cloud pull-mlflow`.
+Используйте ID запуска MLflow из журнала. `pull-datasets` не пересчитывает
+признаки и не заменяет уже скачанные датасеты.
 
-`ndcg_at_10` оценивает исходный порядок кандидатов до переранжирования. Метрики
-`candidate_recall_at_<k>` и `oracle_ndcg_at_10_from_<k>` считают полноту и
-NDCG@10 при идеальном порядке первых `k` кандидатов. Они учитывают все
-релевантные айтемы запроса, включая пропущенные. Метрики `id_backfill_*`
-показывают результат того же T-006 с добором по ID при бюджете записанного
-датасета. Время и пик RSS процесса смотрите в журнале задания.
-
-Затем рассчитайте признаки для инференса только по основным запросам T=0
-с тем же лимитом кандидатов:
-
-```sh
-scripts/cloud run model=personalized ranking_dir=data/processed/ranking \
-  ranking_submission=true include_extra=false
-```
-
-### Локальное обучение реранкера
+## Локальное обучение реранкера
 
 Для финального обучения [GBDT-реранкера (T-012)](../tasks/done/T-012.md)
 используйте готовые исторические Parquet за `−14d` и `−7d` и признаки `main`
@@ -213,13 +194,9 @@ uv run --locked --extra ranking python -m i2i_rec.pipelines.train_lambdarank \
   --additional-train /path/to/d7/historical.parquet --threads 2
 ```
 
-LightGBM LambdaRank обучается на группах `request_id` с обоими классами. Он
-использует ранг отбора и все признаки T-014, включая ALS и Item2Vec, и сохраняет
-модель `lambdarank.txt`. После переранжирования кандидатов из `main.parquet`
-сохраняется `answer.csv`.
+Команда сохраняет модель `lambdarank.txt` и `answer.csv` для основных запросов.
 
 Для проверки на `−7d` вместо `--additional-train` передайте
 `--validation /path/to/d7/historical.parquet` и
-`--relevance /path/to/d7/historical_relevance.parquet`. Помимо экспорта, команда
-запишет в `holdout.json` NDCG@10 для обоих порядков кандидатов с учётом
-релевантных айтемов, которые не попали в список.
+`--relevance /path/to/d7/historical_relevance.parquet`. Команда также создаст
+`holdout.json` со сравнением исходного порядка и переранжирования.
