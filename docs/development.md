@@ -199,3 +199,27 @@ NDCG@10 при идеальном порядке первых `k` кандида
 scripts/cloud run model=personalized ranking_dir=data/processed/ranking \
   ranking_submission=true include_extra=false
 ```
+
+### Локальное обучение реранкера
+
+Для финального обучения [GBDT-реранкера (T-012)](../tasks/done/T-012.md)
+используйте готовые исторические Parquet за `−14d` и `−7d` и признаки `main`
+для T=0. Запускать ВМ для обучения и экспорта не нужно:
+
+```sh
+uv run --locked --extra ranking python -m i2i_rec.pipelines.train_lambdarank \
+  /path/to/d14/historical.parquet /path/to/t0/main.parquet \
+  data/raw/requests.parquet data/processed/ranking/t012-export \
+  --additional-train /path/to/d7/historical.parquet --threads 2
+```
+
+LightGBM LambdaRank обучается на группах `request_id` с обоими классами. Он
+использует ранг отбора и все признаки T-014, включая ALS и Item2Vec, и сохраняет
+модель `lambdarank.txt`. После переранжирования кандидатов из `main.parquet`
+сохраняется `answer.csv`.
+
+Для проверки на `−7d` вместо `--additional-train` передайте
+`--validation /path/to/d7/historical.parquet` и
+`--relevance /path/to/d7/historical_relevance.parquet`. Помимо экспорта, команда
+запишет в `holdout.json` NDCG@10 для обоих порядков кандидатов с учётом
+релевантных айтемов, которые не попали в список.
